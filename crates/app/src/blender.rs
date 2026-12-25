@@ -76,7 +76,12 @@ pub fn fatto(core: &Shared, b: &J) { let mut c = lock(core); let t: String = b["
 // -------------------------------------------------------------- il programma
 fn comando(e: &Path) -> Command { let mut c = Command::new(e); c.stdin(Stdio::null()); #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } c }
 /// Esegue e restituisce quello che ha scritto, senza aspettare per sempre.
-fn esegui(mut c: Command, secondi: u64) -> Result<String, String> { let mut f = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?; let (o, e) = (f.stdout.take().unwrap(), f.stderr.take().unwrap()); let leggi = |mut r: Box<dyn std::io::Read + Send>| std::thread::spawn(move || { let mut b = vec![]; let _ = r.read_to_end(&mut b); String::from_utf8_lossy(&b).to_string() }); let (a, b) = (leggi(Box::new(o)), leggi(Box::new(e))); let t = Instant::now(); let st = loop { match f.try_wait() { Ok(Some(s)) => break s, Ok(None) if t.elapsed().as_secs() < secondi => std::thread::sleep(Duration::from_millis(60)), _ => { let _ = f.kill(); let _ = f.wait(); return Err(format!("non ha finito entro {secondi} secondi")); } } }; let s = a.join().unwrap_or_default() + &b.join().unwrap_or_default(); if st.success() || s.contains("FUCINA:OK") { Ok(s) } else { Err(s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("si è chiuso con un errore").chars().take(300).collect()) } }
+fn esegui(mut c: Command, secondi: u64) -> Result<String, String> { let mut f = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?; let (o, e) = (f.stdout.take().unwrap(), f.stderr.take().unwrap()); let leggi = |mut r: Box<dyn std::io::Read + Send>| std::thread::spawn(move || { let mut b = vec![]; let _ = r.read_to_end(&mut b); String::from_utf8_lossy(&b).to_string() }); let (a, b) = (leggi(Box::new(o)), leggi(Box::new(e))); let t = Instant::now(); let st = loop { match f.try_wait() { Ok(Some(s)) => break s, Ok(None) if t.elapsed().as_secs() < secondi => std::thread::sleep(Duration::from_millis(60)), _ => { let _ = f.kill(); let _ = f.wait(); return Err(format!("non ha finito entro {secondi} secondi")); } } }; let s = a.join().unwrap_or_default() + &b.join().unwrap_or_default(); if st.success() || s.contains("FUCINA:OK") { Ok(s) } else { Err(motivo(&s)) } }
+/// Il motivo di un errore, in mezzo a tutto quello che Blender scrive: l'ultima eccezione di Python, altrimenti l'ultima riga che dice qualcosa.
+fn motivo(s: &str) -> String {
+    let r: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect(); if let Some(t) = r.iter().rev().find_map(|l| l.strip_prefix("FUCINA:ERRORE ")) { return t.strip_prefix("Error: ").unwrap_or(t).chars().take(300).collect(); } let ecc = r.iter().rev().find_map(|l| { let (a, b) = l.split_once(": ")?; let n = a.rsplit('.').next()?; if a.contains(' ') || a == "Error" || b.trim().is_empty() { None } else if n == "Errore" { Some(b.to_string()) } else if n.ends_with("Error") || n.ends_with("Exception") { Some(b.strip_prefix("Error: ").unwrap_or(b).to_string()) } else { None } });
+    ecc.or_else(|| r.iter().rev().find(|l| !l.starts_with("Blender ") && !l.contains("script failed")).map(|l| l.to_string())).unwrap_or("si è chiuso con un errore".into()).chars().take(300).collect()
+}
 fn versione(e: &Path) -> Option<String> { let mut c = comando(e); c.arg("--version"); let s = esegui(c, 30).ok()?; let l = s.lines().find(|l| l.trim_start().starts_with("Blender "))?; Some(l.trim().split_whitespace().nth(1)?.to_string()) }
 /// Cerca le copie di Blender installate, dalla più recente.
 pub fn cerca(scelto: &str) -> Vec<Trovato> {
@@ -111,5 +116,14 @@ pub fn strumento(core: &Shared, a: &J) -> Result<crate::ops::Reply, String> {
         "install" => ok(json!(installa(core)?)), "open" => ok(json!(avvia(core)?)),
         x @ ("send" | "take") => { let w = a["what"].as_str().unwrap_or(if x == "send" { "mesh" } else { "effect" }); let j = if x == "send" { let id = a["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| { let c = lock(core); match w { "effect" => c.view.effect.clone(), "clip" => c.view.clip.clone(), _ => c.view.mesh.clone() } }); manda(core, w, &id)? } else { lock(core).per_blender("take", w)? }; let t = Instant::now(); let s = a["wait"].as_f64().unwrap_or(20.0).clamp(0.0, 300.0); while t.elapsed().as_secs_f64() < s { if let Some(r) = lock(core).ble.risultati.get(&j).cloned() { if r["ok"] == true { return ok(json!({"done": r["text"], "result": r["result"]})); } return Err(r["text"].as_str().unwrap_or("Blender non ce l'ha fatta").to_string()); } std::thread::sleep(Duration::from_millis(80)); } let mut j = stato(core); j["pending"] = json!(true); ok(j) }
         x => Err(format!("azione '{x}' sconosciuta")),
+    }
+}
+
+#[cfg(test)]
+mod prove {
+    #[test] fn motivi_leggibili() {
+        let m = super::motivo;
+        assert_eq!(m("Traceback (most recent call last):\n  File \"x\", line 2\nModuleNotFoundError: No module named 'cattrs'\nTraceback:\nModuleNotFoundError: No module named 'numpy'\n\nError: script failed, file: 'a.py', exiting.\nBlender 5.2.3 LTS\n\nBlender quit\n"), "No module named 'numpy'");
+        assert_eq!(m("ValueError: altro\nFUCINA:ERRORE Error: Cannot read file \"a.blend\": not a blend file\n"), "Cannot read file \"a.blend\": not a blend file"); assert_eq!(m("fucina_ponte.Errore: non c'è niente da portare\n"), "non c'è niente da portare"); assert_eq!(m("qualcosa\nBlender quit\n"), "qualcosa"); assert_eq!(m(""), "si è chiuso con un errore");
     }
 }

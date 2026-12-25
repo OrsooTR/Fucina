@@ -23,6 +23,16 @@ class Errore(Exception):
     pass
 
 
+def perche(e):
+    """Il motivo di un errore in una riga sola: quando si rompe un comando di Blender il testo contiene tutto il percorso nel codice."""
+    t = str(e).strip()
+    if "Traceback (most recent call last)" in t:
+        r = [x for x in t.splitlines()[1:] if x and not x[0].isspace() and not x.startswith("Location:")]
+        t = r[-1].partition(": ")[2] or r[-1] if r else ""
+    t = " ".join(t.split())
+    return (t[7:] if t.startswith("Error: ") else t) or type(e).__name__
+
+
 # ---------------------------------------------------------------- rete
 def casa():
     d = os.environ.get("FUCINA_HOME")
@@ -1301,6 +1311,13 @@ def prendi_effetto(ident, nome):
         for x in list(o.users_collection):
             x.objects.unlink(o)
         c.objects.link(o)
+    for o in nuovi:
+        # questi vuoti accendono e spengono i pezzi: nascosti, non riempiono la vista di linee tratteggiate
+        if o.type == "EMPTY" and o.parent and o.animation_data:
+            try:
+                o.hide_set(True)
+            except RuntimeError:
+                pass
     sc.frame_start, sc.frame_current = era[0], era[2]
     fine = max((o.animation_data.action.frame_range[1] for o in nuovi if o.animation_data and o.animation_data.action), default=era[1])
     sc.frame_end = max(era[1], math.ceil(fine))
@@ -1565,7 +1582,7 @@ def _polso(r):
             if j["kind"] != "take":
                 ricorda("Da Fucina")
         except Exception as e:
-            t, ok = str(e) or type(e).__name__, False
+            t, ok = perche(e), False
             if not isinstance(e, Errore):
                 traceback.print_exc()
         dillo(t, not ok)
@@ -2092,6 +2109,7 @@ def _apri(f):
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     def op(*nomi, **k):
+        guasto = None
         for n in nomi:
             m, o = n.split(".")
             x = getattr(getattr(bpy.ops, m), o)
@@ -2099,9 +2117,14 @@ def _apri(f):
                 x.get_rna_type()
             except Exception:
                 continue
-            x(filepath=f, **k)
-            return
-        raise Errore(f"questa versione di Blender non apre i file {e}")
+            try:
+                x(filepath=f, **k)
+                return
+            except RuntimeError as g:
+                # il lettore dopo potrebbe riuscirci: si riparte da una scena pulita
+                guasto = guasto or g
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+        raise guasto or Errore(f"questa versione di Blender non apre i file {e}")
     if e == ".fbx":
         import addon_utils
         try:
@@ -2172,7 +2195,7 @@ def principale(v):
     except Exception as e:
         if not isinstance(e, Errore):
             traceback.print_exc()
-        print(f"{e or type(e).__name__}", file=sys.stderr)
+        print("FUCINA:ERRORE", perche(e), file=sys.stderr)
         codice = 3
     sys.stdout.flush()
     sys.stderr.flush()
