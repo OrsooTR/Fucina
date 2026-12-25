@@ -1099,6 +1099,8 @@ def anima(ob, j, tutte=False):
     sc.frame_preview_start, sc.frame_preview_end = inizio, max(inizio + 1, math.ceil(fine - 1e-4))
     ob["fucina_clip"], ob["fucina_pr"], ob["fucina_rig"], ob["fucina_ciclo"] = j["id"], j.get("pr", ""), j["rig"], bool(j["loop"])
     ob["fucina_durata"], ob["fucina_inizio"] = float(j["length"]), float(inizio)
+    # i marcatori di Blender stanno sui fotogrammi interi: qui resta il momento esatto
+    ob["fucina_marker"] = json.dumps([[m["name"], m["t"]] for m in j.get("markers", [])])
     sc.frame_set(inizio)
     return c
 
@@ -1190,8 +1192,13 @@ def leggi_clip(ob, nome=None, rig="auto"):
     finally:
         sc.frame_set(ora[0], subframe=ora[1])
     seg = [(m.frame, m.name) for m in (az.pose_markers if az else [])] or [(m.frame, m.name) for m in sc.timeline_markers]
+    esatti = json.loads(ob["fucina_marker"]) if nostra and ob.get("fucina_marker") else []
+
+    def quando(f, nm):
+        t = next((t for n, t in esatti if n == nm and round(a + t * fps) == f), None)
+        return (f - a) / fps if t is None else t
     ciclo = bool(ob["fucina_ciclo"]) if "fucina_ciclo" in ob else bool(az and az.use_cyclic) if az and az.use_frame_range else None
-    return {"name": nome or (az.name if az else ob.name), "rig": rig, "bones": ossa, "fps": campioni, "rot": b64(rot, "<f4"), "pos": b64(pos, "<f4"), "markers": [{"t": (f - a) / fps, "name": nm} for f, nm in seg if a - 0.01 <= f <= b + 0.01], "loop": ciclo}
+    return {"name": nome or (az.name if az else ob.name), "rig": rig, "bones": ossa, "fps": campioni, "rot": b64(rot, "<f4"), "pos": b64(pos, "<f4"), "markers": [{"t": quando(f, nm), "name": nm} for f, nm in seg if a - 0.01 <= f <= b + 0.01], "loop": ciclo}
 
 
 # ---------------------------------------------------------------- effetti
@@ -1480,7 +1487,7 @@ def _polso(r):
             if not isinstance(e, Errore):
                 traceback.print_exc()
         dillo(t, not ok)
-        st.partenze.put(("/blender/done", {"job": j.get("job"), "ok": ok, "text": t}, None))
+        st.partenze.put(("/blender/done", {"job": j.get("job"), "ok": ok, "text": t, "quiet": ok and j["kind"] == "take"}, None))
     for d in r.get("meshes", []):
         for o, l in st.collegati().items():
             if l["id"] == d["id"] and l["pr"] == st.pr:
