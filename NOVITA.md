@@ -2,6 +2,11 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.4.2 - 2026-12-25
+
+- **Collegamento con Studio** riparato: le versioni recenti di Studio rifiutano l'indirizzo `127.0.0.1`, ora il plugin usa `localhost`.
+- Nel pannello di Studio lo stato è in alto, sopra i pulsanti.
+
 ## 0.4.1 - 2026-12-25
 
 - **Plugin di Studio**: il pannello si apre da solo e il suo pulsante lo apre e lo chiude. Prima il primo clic metteva in pausa il collegamento.

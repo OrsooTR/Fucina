@@ -13,7 +13,8 @@ local KSP = game:GetService("KeyframeSequenceProvider")
 local HEADLESS = plugin == nil -- eseguito da Claude tramite execute_luau
 if not HEADLESS and RunService:IsRunning() then return end
 
-local BASE = "http://127.0.0.1:" .. PORT
+-- "localhost" e non l'indirizzo numerico: da dicembre 2026 Studio rifiuta le richieste agli IP privati, 127.0.0.1 compreso
+local BASE = "http://localhost:" .. PORT
 local function http(method, path, body) return HttpService:RequestAsync({ Url = BASE .. path, Method = method, Headers = { ["X-Fucina"] = TOKEN, ["Content-Type"] = "application/json" }, Body = body and HttpService:JSONEncode(body) or nil }) end
 local function getJson(path) local r = http("GET", path) if not r.Success then error("Fucina risponde " .. r.StatusCode .. ": " .. r.Body) end return HttpService:JSONDecode(r.Body) end
 local function blob(hash) local r = http("GET", "/studio/blob/" .. hash) if not r.Success then error("dati mancanti: " .. hash) end return EncodingService:Base64Decode(buffer.fromstring(r.Body)) end
@@ -132,10 +133,11 @@ if HEADLESS then return { run = run, get = getJson, http = http, preview = previ
 -- interfaccia ---------------------------------------------------------------------------------------
 local bar = plugin:CreateToolbar("Fucina") local btn = bar:CreateButton("Fucina", "Apre o chiude il pannello di Fucina", "rbxasset://textures/particles/fire_main.dds") btn.ClickableWhenViewportHidden = true
 local gui = plugin:CreateDockWidgetPluginGuiAsync("Fucina", DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Right, true, false, 280, 260, 220, 180)) gui.Title = "Fucina"
-local bg = Instance.new("Frame") bg.Size = UDim2.fromScale(1, 1) bg.BorderSizePixel = 0 bg.BackgroundColor3 = Color3.fromRGB(24, 25, 31) bg.Parent = gui local lay = Instance.new("UIListLayout") lay.Padding = UDim.new(0, 8) lay.Parent = bg local pad = Instance.new("UIPadding") pad.PaddingLeft = UDim.new(0, 12) pad.PaddingRight = UDim.new(0, 12) pad.PaddingTop = UDim.new(0, 12) pad.Parent = bg
-local function text(s, h, c) local t = Instance.new("TextLabel") t.BackgroundTransparency = 1 t.Size = UDim2.new(1, 0, 0, h) t.Font = Enum.Font.GothamMedium t.TextSize = 13 t.TextWrapped = true t.TextXAlignment = Enum.TextXAlignment.Left t.TextYAlignment = Enum.TextYAlignment.Top t.TextColor3 = c or Color3.fromRGB(222, 224, 232) t.Text = s t.Parent = bg return t end
+local bg = Instance.new("Frame") bg.Size = UDim2.fromScale(1, 1) bg.BorderSizePixel = 0 bg.BackgroundColor3 = Color3.fromRGB(24, 25, 31) bg.Parent = gui local lay = Instance.new("UIListLayout") lay.Padding = UDim.new(0, 8) lay.SortOrder = Enum.SortOrder.LayoutOrder lay.Parent = bg local pad = Instance.new("UIPadding") pad.PaddingLeft = UDim.new(0, 12) pad.PaddingRight = UDim.new(0, 12) pad.PaddingTop = UDim.new(0, 12) pad.Parent = bg
+local posto = 0 local function ordine() posto += 1 return posto end
+local function text(s, h, c) local t = Instance.new("TextLabel") t.LayoutOrder = ordine() t.BackgroundTransparency = 1 t.Size = UDim2.new(1, 0, 0, h) t.Font = Enum.Font.GothamMedium t.TextSize = 13 t.TextWrapped = true t.TextXAlignment = Enum.TextXAlignment.Left t.TextYAlignment = Enum.TextYAlignment.Top t.TextColor3 = c or Color3.fromRGB(222, 224, 232) t.Text = s t.Parent = bg return t end
 local head = text("Non collegato", 18) local info = text("Apri l'app Fucina sul PC.", 60, Color3.fromRGB(150, 154, 170))
-local function button(s, f) local b = Instance.new("TextButton") b.Size = UDim2.new(1, 0, 0, 30) b.BackgroundColor3 = Color3.fromRGB(255, 122, 48) b.TextColor3 = Color3.fromRGB(20, 14, 10) b.Font = Enum.Font.GothamBold b.TextSize = 13 b.Text = s b.AutoButtonColor = true b.Parent = bg Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6) b.Activated:Connect(function() task.spawn(function() local ok, e = pcall(f) if not ok then info.Text = tostring(e) end end) end) return b end
+local function button(s, f) local b = Instance.new("TextButton") b.LayoutOrder = ordine() b.Size = UDim2.new(1, 0, 0, 30) b.BackgroundColor3 = Color3.fromRGB(255, 122, 48) b.TextColor3 = Color3.fromRGB(20, 14, 10) b.Font = Enum.Font.GothamBold b.TextSize = 13 b.Text = s b.AutoButtonColor = true b.Parent = bg Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6) b.Activated:Connect(function() task.spawn(function() local ok, e = pcall(f) if not ok then info.Text = tostring(e) end end) end) return b end
 button("Rivedi l'ultimo effetto", function() preview() end) button("Invia il rig selezionato a Fucina", function() sendRig() info.Text = "Rig inviato." end)
 -- il pulsante della barra apre e chiude solo il pannello: il collegamento resta attivo anche a pannello chiuso
 local on, alive = plugin:GetSetting("fucina_pausa") ~= true, true

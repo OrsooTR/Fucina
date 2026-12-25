@@ -21,11 +21,15 @@ pub fn start(core: Shared) -> Result<u16, String> {
     if port != first && other(first) { lock(&core).fail("Un'altra finestra di Fucina è già aperta: Studio e Claude restano collegati a quella."); } else if port != first { let mut c = lock(&core); c.cfg.port = port; c.cfg.save(); c.fail(format!("La porta {first} è occupata: uso la {port}. Se Studio è aperto, riavvialo.")); }
     { let mut c = lock(&core); if c.cfg.port == port { c.aggiorna_plugin(); } }
     let live = Arc::new(AtomicUsize::new(0));
+    // Studio chiama "localhost", che può voler dire anche ::1: si ascolta su tutti e due, sempre e solo dentro questo PC
+    let mut tutti = vec![l]; if let Ok(l) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)) { tutti.push(l); }
+    for l in tutti { let (core, live) = (core.clone(), live.clone());
     std::thread::Builder::new().name("server".into()).spawn(move || for s in l.incoming() {
         let Ok(s) = s else { continue }; if live.load(Ordering::Relaxed) >= 48 { let _ = reply(&s, 503, "text/plain", b"troppe connessioni"); continue; }
         let (c, n) = (core.clone(), live.clone()); n.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(s, &c))); n.fetch_sub(1, Ordering::Relaxed); });
     }).map_err(|e| e.to_string())?;
+    }
     Ok(port)
 }
 
