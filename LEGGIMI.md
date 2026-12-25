@@ -66,7 +66,7 @@ Senza collegamento: *File › Importa* o trascina un file nella finestra. GLB, G
 
 ## Collegare Roblox Studio
 1. In Fucina apri **Export** e premi **Installa il plugin di Studio** (scrive `Fucina.lua` nella cartella dei plugin locali).
-2. Riavvia Studio e apri un posto. Alla prima connessione accetta la richiesta di parlare con `127.0.0.1`.
+2. Riavvia Studio e apri un posto. Il pannello **Fucina** dice *Collegato a Fucina*: di solito Studio non chiede permessi, perché è un plugin locale. Se il pannello è chiuso, aprilo dalla scheda *Plugin*.
 3. **Invia a Studio** costruisce l'effetto in `ReplicatedStorage.Fucina` e lo riproduce con un manichino.
 
 **Dettaglio** decide quanto pesa: *Pieno* per i computer, *Leggero* per i telefoni. Il riquadro mostra quello che parte davvero.

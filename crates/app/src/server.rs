@@ -18,7 +18,8 @@ pub fn start(core: Shared) -> Result<u16, String> {
     let first = lock(&core).cfg.port; let mut found = None;
     for p in first..first.saturating_add(20) { if let Ok(l) = TcpListener::bind((Ipv4Addr::LOCALHOST, p)) { found = Some((l, p)); break; } }
     let (l, port) = found.ok_or("nessuna porta libera per il collegamento con Studio")?;
-    if port != first && other(first) { lock(&core).fail("Un'altra finestra di Fucina è già aperta: Studio e Claude restano collegati a quella."); } else if port != first { let mut c = lock(&core); c.cfg.port = port; c.cfg.save(); c.fail(format!("La porta {first} è occupata: uso la {port}. Reinstalla il plugin di Studio dalla scheda Export.")); }
+    if port != first && other(first) { lock(&core).fail("Un'altra finestra di Fucina è già aperta: Studio e Claude restano collegati a quella."); } else if port != first { let mut c = lock(&core); c.cfg.port = port; c.cfg.save(); c.fail(format!("La porta {first} è occupata: uso la {port}. Se Studio è aperto, riavvialo.")); }
+    { let mut c = lock(&core); if c.cfg.port == port { c.aggiorna_plugin(); } }
     let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new().name("server".into()).spawn(move || for s in l.incoming() {
         let Ok(s) = s else { continue }; if live.load(Ordering::Relaxed) >= 48 { let _ = reply(&s, 503, "text/plain", b"troppe connessioni"); continue; }

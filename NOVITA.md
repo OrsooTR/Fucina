@@ -2,6 +2,12 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.4.1 - 2026-12-25
+
+- **Plugin di Studio**: il pannello si apre da solo e il suo pulsante lo apre e lo chiude. Prima il primo clic metteva in pausa il collegamento.
+- Il pannello dice se è collegato e, quando non lo è, perché. Studio non chiede permessi: le istruzioni che lo dicevano erano sbagliate.
+- Il plugin già installato si aggiorna da solo quando apri Fucina.
+
 ## 0.4.0 - 2026-12-25
 
 - **Materiali di Blender**: rumore, rampe, maschere e miscele di nodi arrivano come texture, con trasparenza e luce. Quelli animati diventano un flipbook con gli stessi tempi. Basta mandare gli oggetti, o importare il file .blend.
