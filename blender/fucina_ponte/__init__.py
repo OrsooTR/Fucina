@@ -671,6 +671,8 @@ def scrivi_rete(me, j, inv=None, k=1.0):
     me.uv_layers.active.uv.foreach_set("vector", uv.ravel())
     if not uguali:
         me.update(calc_edges=True)
+        for c in (me.vertices, me.edges, me.polygons):
+            c.foreach_set("select", np.zeros(len(c), bool))
     ne = len(me.edges)
     s = np.zeros(ne, bool)
     if j.get("sharp"):
@@ -812,6 +814,16 @@ def solo(ob):
     if ob.name in vl.objects:
         ob.select_set(True)
         vl.objects.active = ob
+
+
+def in_posa(ob):
+    """Il personaggio appena arrivato: inquadrato e già in Pose Mode, pronto da animare."""
+    solo(ob)
+    inquadra()
+    try:
+        bpy.ops.object.mode_set(mode="POSE")
+    except RuntimeError:
+        pass
 
 
 def inquadra():
@@ -1277,7 +1289,8 @@ def prendi_effetto(ident, nome):
         for o in nuovi:
             bpy.data.objects.remove(o, do_unlink=True)
         raise Errore(f"{nome} non ha pezzi 3D: particelle, nastri e luci restano in Fucina")
-    for c in [c for c in bpy.data.collections if c.get("fucina_effetto") == ident and c.get("fucina_pr") == st.pr]:
+    vecchie = [c for c in bpy.data.collections if c.get("fucina_effetto") == ident and c.get("fucina_pr") == st.pr]
+    for c in vecchie:
         for o in list(c.objects):
             bpy.data.objects.remove(o, do_unlink=True)
         bpy.data.collections.remove(c)
@@ -1291,6 +1304,11 @@ def prendi_effetto(ident, nome):
     sc.frame_start, sc.frame_current = era[0], era[2]
     fine = max((o.animation_data.action.frame_range[1] for o in nuovi if o.animation_data and o.animation_data.action), default=era[1])
     sc.frame_end = max(era[1], math.ceil(fine))
+    if not vecchie and not bpy.app.background:
+        # all'inizio i pezzi sono ancora piccoli o nascosti: la vista si prende da un momento pieno
+        sc.frame_set(int(era[0] + (fine - era[0]) * 0.3))
+        inquadra()
+        sc.frame_set(era[2])
     return len([o for o in nuovi if o.type == "MESH"])
 
 
@@ -1512,9 +1530,7 @@ def _lavoro(j):
         n = prendi_effetto(j["effect"], j["name"])
         return f"{j['name']}: {n} pezzi in movimento"
     if k == "clip":
-        ob = prendi_clip(j["clip"])
-        solo(ob)
-        inquadra()
+        in_posa(prendi_clip(j["clip"]))
         return f"{j['name']} è pronta da animare"
     if k == "take":
         if j["what"] == "clip":
@@ -1771,14 +1787,23 @@ class _Base:
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, ctx):
+        ob = ctx.active_object
+        modo = ob.mode if ob else "OBJECT"
         try:
-            if ctx.mode != "OBJECT" and ctx.active_object:
+            if modo != "OBJECT":
                 bpy.ops.object.mode_set(mode="OBJECT")
             t, avv = self.fai(ctx)
         except Errore as e:
             dillo(str(e), True)
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
+        finally:
+            # chi stava posando o modellando continua da dov'era
+            if modo != "OBJECT" and ctx.view_layer.objects.active == ob and ob.mode == "OBJECT":
+                try:
+                    bpy.ops.object.mode_set(mode=modo)
+                except (RuntimeError, TypeError):
+                    pass
         dillo("; ".join([t] + avv))
         for a in avv:
             self.report({"WARNING"}, a)
@@ -1832,7 +1857,11 @@ class FUCINA_OT_clip(_Base, bpy.types.Operator):
         ob = ctx.active_object if self.qui else None
         if self.qui and (not ob or ob.type != "ARMATURE"):
             raise Errore("scegli un'armatura")
-        solo(prendi_clip(i, ob, opz().tutte))
+        a = prendi_clip(i, ob, opz().tutte)
+        if self.qui:
+            solo(a)
+        else:
+            in_posa(a)
         return "animazione pronta", []
 
 
@@ -1877,7 +1906,7 @@ def _righe(l, testo, icona="NONE", largo=34):
     for p in testo.split():
         if len(r) + len(p) > largo and r:
             l.label(text=r, icon=icona)
-            icona, r = "BLANK1", ""
+            icona, r = "NONE" if icona == "NONE" else "BLANK1", ""
         r = (r + " " + p).strip()
     if r:
         l.label(text=r, icon=icona)
