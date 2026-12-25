@@ -1,0 +1,22 @@
+[package]
+name = "fucina"
+version.workspace = true
+edition.workspace = true
+[[bin]]
+name = "fucina"
+path = "src/main.rs"
+[dependencies]
+fucina_core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+base64.workspace = true
+png.workspace = true
+bytemuck.workspace = true
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu", "default_fonts", "x11"] }
+egui = "0.31.1"
+egui-wgpu = "0.31.1"
+egui-phosphor = "0.9"
+wgpu = { version = "24", default-features = false, features = ["wgsl", "dx12"] }
+pollster = "0.4"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }

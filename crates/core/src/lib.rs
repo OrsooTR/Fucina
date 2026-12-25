@@ -1,0 +1,10 @@
+pub mod value;
+pub mod schema;
+pub mod texnodes;
+pub mod mesh;
+pub mod rig;
+pub mod project;
+pub mod eval;
+pub mod presets;
+pub mod export;
+pub const PRELUDE: &str = include_str!("prelude.wgsl");

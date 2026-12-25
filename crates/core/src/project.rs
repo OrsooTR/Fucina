@@ -1,0 +1,104 @@
+//! Il documento: texture, mesh, fluidi, clip ed effetti. E' tutto JSON leggibile.
+use crate::mesh::{self, MeshData};
+use crate::rig::Clip;
+use crate::schema::Props;
+use crate::value::*;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GNode { pub id: u32, #[serde(flatten)] pub props: Props, #[serde(default)] pub pos: [f32; 2] }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link { pub from: u32, pub to: u32, pub slot: usize }
+impl Serialize for Link { fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { (self.from, self.to, self.slot).serialize(s) } }
+impl<'d> Deserialize<'d> for Link { fn deserialize<D: Deserializer<'d>>(d: D) -> Result<Self, D::Error> { let (from, to, slot) = Deserialize::deserialize(d)?; Ok(Link { from, to, slot }) } }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Graph { pub id: String, pub name: String, pub out: Props, pub nodes: Vec<GNode>, #[serde(default)] pub links: Vec<Link> }
+impl Graph {
+    pub fn new(id: &str, name: &str) -> Self { Graph { id: id.into(), name: name.into(), out: Props::new("graph"), nodes: vec![GNode { id: 1, props: Props::new("t.out"), pos: [620.0, 160.0] }], links: vec![] } }
+    pub fn node(&self, id: u32) -> Option<&GNode> { self.nodes.iter().find(|n| n.id == id) }
+    pub fn node_mut(&mut self, id: u32) -> Option<&mut GNode> { self.nodes.iter_mut().find(|n| n.id == id) }
+    pub fn out_id(&self) -> Option<u32> { self.nodes.iter().find(|n| n.props.kind == "t.out").map(|n| n.id) }
+    pub fn input(&self, to: u32, slot: usize) -> Option<u32> { self.links.iter().find(|l| l.to == to && l.slot == slot).map(|l| l.from) }
+    pub fn add(&mut self, props: Props, pos: [f32; 2]) -> u32 { let id = self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1; self.nodes.push(GNode { id, props, pos }); id }
+    /// Collega e rifiuta i cicli.
+    pub fn link(&mut self, from: u32, to: u32, slot: usize) -> Result<(), String> {
+        let Some(n) = self.node(to) else { return Err(format!("nodo {to} inesistente")) }; if self.node(from).is_none() { return Err(format!("nodo {from} inesistente")); }
+        if slot >= n.props.spec().inputs.len() { return Err(format!("{} ha solo {} ingressi", n.props.kind, n.props.spec().inputs.len())); }
+        if from == to || self.reaches(to, from) { return Err("il collegamento creerebbe un ciclo".into()); }
+        self.links.retain(|l| !(l.to == to && l.slot == slot)); self.links.push(Link { from, to, slot }); Ok(())
+    }
+    fn reaches(&self, a: u32, b: u32) -> bool { let mut st = vec![a]; let mut seen = std::collections::HashSet::new(); while let Some(x) = st.pop() { if x == b { return true; } if seen.insert(x) { st.extend(self.links.iter().filter(|l| l.from == x).map(|l| l.to)); } } false }
+    pub fn remove(&mut self, id: u32) { if Some(id) == self.out_id() { return; } self.nodes.retain(|n| n.id != id); self.links.retain(|l| l.from != id && l.to != id); }
+    pub fn size(&self) -> u32 { self.out.s("size").parse().unwrap_or(512) }
+    /// (colonne, righe) del flipbook
+    pub fn grid(&self) -> (u32, u32) { match self.out.s("flipbook") { "2x2" => (2, 2), "4x4" => (4, 4), "8x8" => (8, 8), "5x5" => (5, 5), "6x6" => (6, 6), _ => (1, 1) } }
+    pub fn frames(&self) -> u32 { let g = self.grid(); g.0 * g.1 }
+    /// Fase 0..1 del fotogramma i
+    pub fn phase(&self, i: u32) -> f32 { let n = self.frames(); if n <= 1 { return 0.0; } if self.out.b("loop", 0.0) { i as f32 / n as f32 } else { i as f32 / (n - 1) as f32 } }
+    pub fn auto_layout(&mut self) {
+        let mut depth: std::collections::HashMap<u32, i32> = Default::default(); let ids: Vec<u32> = self.nodes.iter().map(|n| n.id).collect();
+        fn d(g: &Graph, id: u32, m: &mut std::collections::HashMap<u32, i32>, k: i32) { if k > 64 { return; } let e = m.entry(id).or_insert(-1); if *e >= k { return; } *e = k; for l in g.links.iter().filter(|l| l.to == id) { d(g, l.from, m, k + 1); } }
+        if let Some(o) = self.out_id() { d(self, o, &mut depth, 0); } let mx = depth.values().copied().max().unwrap_or(0); let mut col: std::collections::HashMap<i32, i32> = Default::default();
+        for id in ids { let k = depth.get(&id).copied().unwrap_or(mx + 1); let r = col.entry(k).or_insert(0); let p = [(mx - k) as f32 * 210.0 + 40.0, *r as f32 * 230.0 + 40.0]; *r += 1; self.node_mut(id).unwrap().pos = p; }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Modif { #[serde(flatten)] pub props: Props, #[serde(default = "yes")] pub on: bool }
+fn yes() -> bool { true }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeshAsset { pub id: String, pub name: String, pub gen: Props, #[serde(default)] pub mods: Vec<Modif> }
+impl MeshAsset {
+    pub fn new(id: &str, name: &str, gen: Props) -> Self { MeshAsset { id: id.into(), name: name.into(), gen, mods: vec![] } }
+    pub fn with(mut self, m: Props) -> Self { self.mods.push(Modif { props: m, on: true }); self }
+    pub fn animated(&self) -> bool { self.gen.p.values().any(|p| p.animated()) || self.mods.iter().any(|m| m.on && m.props.p.values().any(|p| p.animated())) }
+    pub fn build(&self, t: f32, proj: &Project) -> MeshData { let mut m = mesh::generate(&self.gen, t, &|b| proj.blobs.iter().find(|x| x.id == b).map(|x| (*x.mesh).clone())); for q in &self.mods { if q.on { mesh::modify(&mut m, &q.props, t); } } m.sanitize(); m }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SimAsset { pub id: String, pub name: String, pub props: Props, pub sources: Vec<Props> }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageAsset { pub id: String, pub name: String, pub w: u32, pub h: u32, pub png: Arc<String> }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlobAsset { pub id: String, pub name: String, pub mesh: Arc<MeshData> }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer { pub id: u32, pub name: String, #[serde(flatten)] pub props: Props, #[serde(default)] pub start: f32, pub dur: f32, #[serde(default = "yes")] pub on: bool, #[serde(default, skip_serializing_if = "Option::is_none")] pub parent: Option<u32>,
+    /// Se non vuoto, `start` è relativo a questo marker della clip del personaggio
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub sync: String }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effect { pub id: String, pub name: String, pub dur: f32, #[serde(default)] pub looped: bool, pub layers: Vec<Layer> }
+impl Effect {
+    pub fn new(id: &str, name: &str, dur: f32) -> Self { Effect { id: id.into(), name: name.into(), dur, looped: false, layers: vec![] } }
+    pub fn layer(&self, id: u32) -> Option<&Layer> { self.layers.iter().find(|l| l.id == id) }
+    pub fn layer_mut(&mut self, id: u32) -> Option<&mut Layer> { self.layers.iter_mut().find(|l| l.id == id) }
+    pub fn add(&mut self, name: &str, props: Props, start: f32, dur: f32) -> &mut Layer { let id = self.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1; self.layers.push(Layer { id, name: name.into(), props, start, dur, on: true, parent: None, sync: String::new() }); self.layers.last_mut().unwrap() }
+    pub fn rig_layer(&self) -> Option<&Layer> { self.layers.iter().find(|l| l.on && l.props.kind == "rig") }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project { pub fucina: u32, pub name: String, pub env: Props, #[serde(default)] pub effects: Vec<Effect>, #[serde(default)] pub graphs: Vec<Graph>, #[serde(default)] pub meshes: Vec<MeshAsset>, #[serde(default)] pub sims: Vec<SimAsset>, #[serde(default)] pub clips: Vec<Clip>, #[serde(default)] pub images: Vec<ImageAsset>, #[serde(default)] pub blobs: Vec<BlobAsset>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub rigs: Vec<crate::rig::Rig> }
+impl Default for Project { fn default() -> Self { Project { fucina: 1, name: "Senza titolo".into(), env: Props::new("env"), effects: vec![], graphs: vec![], meshes: vec![], sims: vec![], clips: vec![], images: vec![], blobs: vec![], rigs: vec![] } } }
+pub fn slug(s: &str) -> String { let mut o: String = s.to_lowercase().chars().map(|c| match c { 'a'..='z' | '0'..='9' => c, 'à' | 'á' => 'a', 'è' | 'é' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u', _ => '_' }).collect(); while o.contains("__") { o = o.replace("__", "_"); } let o = o.trim_matches('_').to_string(); if o.is_empty() { "x".into() } else { o } }
+macro_rules! find { ($n:ident, $m:ident, $f:ident, $t:ty) => { pub fn $n(&self, id: &str) -> Option<&$t> { self.$f.iter().find(|x| x.id == id) } pub fn $m(&mut self, id: &str) -> Option<&mut $t> { self.$f.iter_mut().find(|x| x.id == id) } }; }
+impl Project {
+    find!(effect, effect_mut, effects, Effect); find!(graph, graph_mut, graphs, Graph); find!(mesh, mesh_mut, meshes, MeshAsset); find!(sim, sim_mut, sims, SimAsset); find!(clip, clip_mut, clips, Clip); find!(image, image_mut, images, ImageAsset);
+    pub fn ids(&self, kind: &str) -> Vec<(String, String)> { macro_rules! l { ($f:ident) => { self.$f.iter().map(|x| (x.id.clone(), x.name.clone())).collect() }; } match kind { "effect" => l!(effects), "graph" => l!(graphs), "mesh" => l!(meshes), "sim" => l!(sims), "clip" => l!(clips), "image" => l!(images), "blob" => l!(blobs), "rig" => [("R15", "R15"), ("R6", "R6")].iter().map(|x| (x.0.to_string(), x.1.to_string())).chain(self.rigs.iter().map(|r| (r.name.clone(), r.name.clone()))).collect(), _ => vec![] } }
+    pub fn free_id(&self, kind: &str, name: &str) -> String { let b = slug(name); let ids = self.ids(kind); if !ids.iter().any(|i| i.0 == b) { return b; } (2..).map(|k| format!("{b}_{k}")).find(|c| !ids.iter().any(|i| i.0 == *c)).unwrap() }
+    pub fn load(s: &str) -> Result<Project, String> { let p: Project = serde_json::from_str(s).map_err(|e| format!("progetto non leggibile: {e}"))?; p.register_rigs(); Ok(p) }
+    pub fn register_rigs(&self) { for r in &self.rigs { crate::rig::Rig::register(r.clone()); } }
+    pub fn save(&self) -> String { serde_json::to_string_pretty(self).unwrap() }
+    /// Unisce un altro progetto (preset, libreria): rinomina gli id in conflitto e aggiorna i riferimenti. Restituisce l'id del primo effetto importato.
+    pub fn merge(&mut self, mut o: Project) -> Option<String> {
+        let mut map: Vec<(&'static str, String, String)> = vec![];
+        macro_rules! ren { ($f:ident, $k:literal) => { for x in o.$f.iter_mut() { if let Some(e) = self.$f.iter().find(|e| e.id == x.id) { let mut c = x.clone(); c.name = e.name.clone(); if *e != c || $k == "effect" { let n = self.free_id($k, &x.id); map.push(($k, x.id.clone(), n.clone())); x.id = n; } } } }; }
+        ren!(images, "image"); ren!(blobs, "blob"); ren!(sims, "sim"); ren!(graphs, "graph"); ren!(meshes, "mesh"); ren!(clips, "clip"); ren!(effects, "effect");
+        let fix = |p: &mut Props| { let sp = p.spec(); for s in &sp.params { if let crate::schema::Kind::Asset(k) = s.kind { if let Some(v) = p.p.get_mut(s.name) { if let Value::S(x) = &mut v.v { if let Some(m) = map.iter().find(|m| m.0 == k && m.1 == *x) { *x = m.2.clone(); } } } } } };
+        for g in &mut o.graphs { for n in &mut g.nodes { fix(&mut n.props); } } for m in &mut o.meshes { fix(&mut m.gen); } for e in &mut o.effects { for l in &mut e.layers { fix(&mut l.props); } }
+        let first = o.effects.first().map(|e| e.id.clone());
+        macro_rules! ext { ($($f:ident),*) => { $(for x in o.$f { if !self.$f.iter().any(|e| e.id == x.id) { self.$f.push(x); } })* }; } ext!(images, blobs, sims, graphs, meshes, clips, effects); for r in o.rigs { if !self.rigs.iter().any(|e| e.name == r.name) { crate::rig::Rig::register(r.clone()); self.rigs.push(r); } } first
+    }
+    /// Riferimenti a risorse che non esistono più.
+    pub fn broken(&self) -> Vec<String> { let mut o = vec![]; let mut chk = |w: &str, p: &Props| for s in &p.spec().params { if let crate::schema::Kind::Asset(k) = s.kind { let v = p.s(s.name); if !v.is_empty() && !self.ids(k).iter().any(|i| i.0 == v) { o.push(format!("{w}: {} punta a '{v}' che non esiste", s.name)); } } }; for e in &self.effects { for l in &e.layers { chk(&format!("{}/{}", e.name, l.name), &l.props); } } for g in &self.graphs { for n in &g.nodes { chk(&g.name, &n.props); } } for c in &self.clips { chk(&c.name, &c.props); } o }
+}
