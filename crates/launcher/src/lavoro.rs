@@ -234,7 +234,7 @@ impl Lavoro {
             (Errore::Rete(_), true) if scaricando => "La connessione è caduta: finisco l'aggiornamento alla prossima apertura.".into(),
             (Errore::Rete(_), true) => "Non riesco a raggiungere GitHub: usi la versione installata.".into(),
             (Errore::Altro(m), true) => format!("Aggiornamento non riuscito: {m}. Puoi usare la versione installata."),
-            (Errore::Rete(_), false) => "Non riesco a raggiungere GitHub. Per installare Fucina serve la connessione a internet.".into(),
+            (Errore::Rete(m), false) => format!("Non riesco a raggiungere GitHub: per installare Fucina serve internet.\nDettaglio: {m}"),
             (e, false) => maiuscola(&format!("{e}.")),
         };
         if sana {
@@ -362,7 +362,7 @@ impl Lavoro {
                 self.scrivi_registro(&format!("tornato alla {n}"));
                 self.cambia(|v| {
                     v.da = None;
-                    v.avviso = s.saltata.as_ref().map(|x| format!("La {x} non verrà rimessa da sola: Fucina si aggiorna di nuovo alla versione successiva."));
+                    v.avviso = s.saltata.as_ref().map(|x| format!("La {x} non verrà rimessa da sola: il prossimo aggiornamento sarà la versione dopo."));
                     v.fase = Fase::Pronta;
                 });
             }

@@ -1,0 +1,76 @@
+name: Rilascio
+
+# A ogni push su main partono le prove. Se la versione scritta in Cargo.toml non è ancora pubblicata,
+# si compilano gli eseguibili Windows e si crea la release da cui il launcher si aggiorna.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rilascio
+
+env:
+  RUST: 1.97.1
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rilascio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Versione
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" > /dev/null 2>&1; then
+            echo "La $v è già pubblicata: solo prove."
+          else
+            echo "nuova=si" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Strumenti
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libssl-dev pkg-config
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            target-win
+          key: cargo-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            cargo-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ env.RUST }}-
+
+      - name: Prove
+        run: |
+          cargo test -p fucina_core
+          cargo test -p fucina-launcher
+          cargo build -p fucina-launcher
+          python3 tests/launcher/prova.py target/debug/fucina-launcher
+
+      - name: Eseguibili Windows
+        if: steps.v.outputs.nuova
+        run: ./build_win.sh
+
+      - name: Release
+        if: steps.v.outputs.nuova
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.v }}
+        run: |
+          python3 rilascio/pacchetto.py target-win/x86_64-pc-windows-gnu/release dist
+          gh release create "v$V" dist/Fucina-Launcher.exe dist/fucina.json "dist/Fucina-$V-windows-x64.zip" --title "Fucina $V" --notes-file dist/note.md --target "$GITHUB_SHA" --latest
