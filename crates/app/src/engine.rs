@@ -3,13 +3,14 @@ use crate::fluid::FluidEngine;
 use crate::gpu::*;
 use crate::render::*;
 use crate::tex::*;
+use crate::traccia::*;
 use fucina_core::eval::*;
 use fucina_core::project::*;
 use fucina_core::schema::{Kind, Props};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub struct Engine { pub g: Gpu, tex: Option<TexEngine>, pub fluid: FluidEngine, pub ren: Renderer, pub cache: Arc<Cache>, pub atlas: HashMap<String, Atlas>, pub busy: Option<(String, f32)> }
+pub struct Engine { pub g: Gpu, tex: Option<TexEngine>, pub fluid: FluidEngine, pub ren: Renderer, pub tra: Tracciatore, pub cache: Arc<Cache>, pub atlas: HashMap<String, Atlas>, pub busy: Option<(String, f32)> }
 struct HostRef<'a> { fluid: &'a mut FluidEngine, ren: &'a mut Renderer, cache: &'a Cache, atlas: &'a HashMap<String, Atlas>, pr: &'a Project, g: &'a Gpu }
 pub fn tex_of<'a>(a: &'a HashMap<String, Atlas>, id: &str) -> Option<TexRef<'a>> { a.get(id).map(|a| TexRef { view: &a.tex.view, grid: a.grid, pixel: a.pixel, size: a.tex.w }) }
 
@@ -24,7 +25,7 @@ impl Host for HostRef<'_> {
 pub fn effect_graphs(e: &Effect) -> Vec<String> { let mut o: Vec<String> = vec![]; for l in &e.layers { for s in &l.props.spec().params { if matches!(s.kind, Kind::Asset("graph")) { let v = l.props.s(s.name); if !v.is_empty() && !o.iter().any(|x| x == v) { o.push(v.into()); } } } } o }
 
 impl Engine {
-    pub fn new(g: Gpu) -> Engine { Engine { tex: Some(TexEngine::new(&g)), fluid: FluidEngine::new(&g), ren: Renderer::new(&g), cache: Arc::new(Cache::default()), atlas: HashMap::new(), busy: None, g } }
+    pub fn new(g: Gpu) -> Engine { Engine { tex: Some(TexEngine::new(&g)), fluid: FluidEngine::new(&g), ren: Renderer::new(&g), tra: Tracciatore::new(&g), cache: Arc::new(Cache::default()), atlas: HashMap::new(), busy: None, g } }
     pub fn errors(&self) -> Vec<(String, u32, String)> { self.tex.as_ref().unwrap().errors.iter().map(|(k, v)| (k.0.clone(), k.1, v.clone())).collect() }
     /// Porta una texture allo stato corrente del progetto. Con `block` aspetta anche le simulazioni.
     pub fn ensure(&mut self, pr: &Project, id: &str, block: bool, depth: u32) -> bool {

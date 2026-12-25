@@ -2,6 +2,7 @@
 use crate::engine::Engine;
 use crate::render::Orbit;
 use crate::tex::TexEngine;
+use fucina_core::poli::{Modo, Poli, Scelta};
 use fucina_core::{export, project::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as J};
@@ -25,11 +26,20 @@ impl Default for Config { fn default() -> Self { let mut s = std::collections::h
 pub fn config_dir() -> PathBuf { if let Ok(d) = std::env::var("FUCINA_HOME") { return d.into(); } let b = if cfg!(windows) { std::env::var("APPDATA").map(PathBuf::from).ok() } else { std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")).ok() }; b.unwrap_or_else(|| ".".into()).join("Fucina") }
 impl Config { pub fn load() -> Config { let c: Config = std::fs::read_to_string(config_dir().join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(); c.save(); c } pub fn save(&self) { let _ = std::fs::create_dir_all(config_dir()); let _ = std::fs::write(config_dir().join("config.json"), serde_json::to_string_pretty(self).unwrap()); } }
 
+/// Cosa è scelto nel modello a mano: lo condividono l'interfaccia e Claude, così ognuno vede ciò che ha scelto l'altro.
+#[derive(Clone, Debug, Default)]
+pub struct Mani { pub id: String, pub s: Scelta, pub modo: Modo, di: Option<Arc<Poli>> }
+impl Mani {
+    /// Modello aperto, con la selezione rimessa in regola se nel frattempo è cambiato (annulla, un altro comando).
+    pub fn su(&mut self, pr: &Project, id: &str) -> Option<Arc<Poli>> { let p = pr.mesh(id).filter(|m| m.editabile())?.poly.clone()?; if self.id != id { *self = Mani { id: id.into(), modo: self.modo, ..Default::default() }; } if self.di.as_ref().is_none_or(|d| !Arc::ptr_eq(d, &p)) { let r = p.rete(); let (nv, nf) = (p.v.len() as u32, p.f.len() as u32); self.s.v.retain(|i| *i < nv); self.s.e.retain(|e| r.e.contains_key(e)); self.s.f.retain(|i| *i < nf); self.s = self.s.in_modo(&p, self.modo); self.di = Some(p.clone()); } Some(p) }
+    /// Registra il modello appena scritto e la selezione che ne risulta.
+    pub fn scrivi(&mut self, pr: &mut Project, p: Arc<Poli>, s: Scelta) { if let Some(m) = pr.mesh_mut(&self.id) { m.poly = Some(p.clone()); } self.s = s; self.di = Some(p); }
+}
 #[derive(Default)]
 pub struct Studio { pub jobs: VecDeque<J>, pub results: HashMap<u64, J>, pub last: Option<Instant>, pub place: String, pub blobs: HashMap<String, Arc<String>>, pub progress: String, pub next: u64, pub pending: Option<u64>, pub warnings: Vec<String>, pub places: HashMap<String, Instant>, pub target: Option<String> }
 impl Studio { pub fn connected(&self) -> bool { self.last.is_some_and(|t| t.elapsed().as_secs() < 25) } }
 
-pub struct Core { pub pr: Project, pub rev: u64, pub path: Option<PathBuf>, pub dirty: bool, undo: Vec<Arc<Project>>, redo: Vec<Arc<Project>>, snap: Arc<Project>, pub eng: Engine, pub view: View, pub studio: Studio, pub cfg: Config, pub log: VecDeque<(bool, String)>, pub quit: bool, pub gui: bool, pub shot: Shot, pub logged: u64, pub wake: Option<egui::Context>, pub banco: crate::libreria::Banco, pub sue: crate::libreria::Sue }
+pub struct Core { pub pr: Project, pub rev: u64, pub path: Option<PathBuf>, pub dirty: bool, undo: Vec<Arc<Project>>, redo: Vec<Arc<Project>>, snap: Arc<Project>, pub eng: Engine, pub view: View, pub studio: Studio, pub cfg: Config, pub log: VecDeque<(bool, String)>, pub quit: bool, pub gui: bool, pub shot: Shot, pub logged: u64, pub wake: Option<egui::Context>, pub banco: crate::libreria::Banco, pub sue: crate::libreria::Sue, pub mani: Mani }
 #[derive(Default)]
 pub enum Shot { #[default] None, Want, Asked, Done(u32, u32, Vec<u8>) }
 pub type Shared = Arc<Mutex<Core>>;
@@ -37,7 +47,7 @@ pub const RUNTIME: &str = include_str!("../../../studio/Player.luau");
 pub const PLUGIN: &str = include_str!("../../../studio/Plugin.luau");
 
 impl Core {
-    pub fn new(eng: Engine) -> Core { let mut c = Core { pr: Project::default(), rev: 0, path: None, dirty: false, undo: vec![], redo: vec![], snap: Arc::new(Project::default()), eng, view: View::default(), studio: Studio::default(), cfg: Config::load(), log: VecDeque::new(), quit: false, gui: false, shot: Shot::None, logged: 0, wake: None, banco: Default::default(), sue: crate::libreria::Sue::load() }; c.starter(); c }
+    pub fn new(eng: Engine) -> Core { let mut c = Core { pr: Project::default(), rev: 0, path: None, dirty: false, undo: vec![], redo: vec![], snap: Arc::new(Project::default()), eng, view: View::default(), studio: Studio::default(), cfg: Config::load(), log: VecDeque::new(), quit: false, gui: false, shot: Shot::None, logged: 0, wake: None, banco: Default::default(), sue: crate::libreria::Sue::load(), mani: Mani::default() }; c.starter(); c }
     fn starter(&mut self) { self.pr = Project { name: "Nuovo progetto".into(), ..Default::default() }; self.add_preset("slash", None); self.snap = Arc::new(self.pr.clone()); self.undo.clear(); self.redo.clear(); self.dirty = false; self.path = None; }
     pub fn new_project(&mut self, empty: bool) { self.eng.atlas.clear(); if empty { self.pr = Project { name: "Nuovo progetto".into(), ..Default::default() }; self.pr.effects.push(Effect::new("effetto", "Effetto", 1.5)); self.snap = Arc::new(self.pr.clone()); self.undo.clear(); self.redo.clear(); self.path = None; self.dirty = false; } else { self.starter(); } self.view = View { orbit: self.view.orbit, ..Default::default() }; self.fix_view(); self.touch(); self.dirty = false; }
     pub fn say(&mut self, s: impl Into<String>) { self.logged += 1; self.log.push_back((false, s.into())); if self.log.len() > 200 { self.log.pop_front(); } }
