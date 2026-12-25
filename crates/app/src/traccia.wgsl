@@ -17,6 +17,6 @@ fn vicino(p: vec3f, q: f32) -> vec4f { let w = (u.m * vec4f(p, 1.0)).xyz; return
   var o: O; let q = vicino(a.xyz, 1.6); let t = vec2f(f32((0x32u >> i) & 1u), f32((0x2cu >> i) & 1u)) * 2.0 - 1.0; let h = a.w * 0.5; o.p = vec4f(q.xy + t * (h + 1.0) / (u.k.xy * 0.5) * q.w, q.z, q.w); o.c = c; o.d = t * (h + 1.0); o.h = -h; return o;
 }
 @fragment fn fs(o: O) -> @location(0) vec4f {
-  var a = o.c.a * u.k.z; if (o.h < 0.0) { let r = length(o.d); a *= clamp(-o.h + 0.5 - r, 0.0, 1.0); let bordo = clamp(r - (-o.h - 1.2), 0.0, 1.0); return vec4f(mix(o.c.rgb, vec3f(0.02), bordo * 0.85) * a, a); }
+  var a = o.c.a * u.k.z; if (o.h < 0.0) { let r = length(o.d); a *= clamp(-o.h + 0.5 - r, 0.0, 1.0); let bordo = clamp(r - (-o.h - 1.2), 0.0, 1.0) * smoothstep(2.0, 3.2, -o.h); return vec4f(mix(o.c.rgb, vec3f(0.02), bordo * 0.85) * a, a); }
   a *= clamp(o.h + 0.5 - abs(o.d.x), 0.0, 1.0); return vec4f(o.c.rgb * a, a);
 }
