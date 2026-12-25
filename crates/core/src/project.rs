@@ -62,6 +62,7 @@ impl MeshAsset {
     pub fn converti(&mut self, t: f32, proj: &Project, cuoci: bool) { let mut m = self.base(t, proj); if cuoci { for q in std::mem::take(&mut self.mods) { if q.on { mesh::modify(&mut m, &q.props, t); } } } m.sanitize(); let p = Poli::da_mesh(&m); self.gen = Props::new("g.edit"); self.poly = Some(Arc::new(p)); }
     /// La forma prima dei modificatori.
     pub fn base(&self, t: f32, proj: &Project) -> MeshData {
+        if self.gen.kind == "g.sequenza" { let Some(b) = proj.blobs.iter().find(|x| x.id == self.gen.s("data")) else { return mesh::box_mesh(glam::Vec3::ONE) }; let mut m = b.fotogramma(self.gen.f("fase", t), self.gen.b("fluida", t)); let k = self.gen.f("scale", t); if k != 1.0 { for p in &mut m.pos { *p *= k; } } return m; }
         if self.gen.kind != "g.edit" { return mesh::generate(&self.gen, t, &|b| proj.blobs.iter().find(|x| x.id == b).map(|x| (*x.mesh).clone())); } let Some(p) = &self.poly else { return Poli::cubo(glam::Vec3::splat(2.0)).mesh(30.0) }; let (sp, liv) = (self.gen.s("specchio"), self.gen.i("suddividi", t).clamp(0, 3) as usize); let a = self.gen.f("angolo", t); if sp == "no" && liv == 0 { return p.mesh(a); }
         let mut q = (**p).clone(); if sp != "no" { let k = match sp { "y" => 1, "z" => 2, _ => 0 }; q.specchia(k, 0.0, Some(true), 1e-3); } let mut liv = liv; while liv > 0 && q.tris() << (2 * liv) > 60000 { liv -= 1; } if liv > 0 { q = q.catmull(liv); } q.mesh(if liv > 0 { a.max(60.0) } else { a })
     }
@@ -81,7 +82,30 @@ pub struct SimAsset { pub id: String, pub name: String, pub props: Props, pub so
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageAsset { pub id: String, pub name: String, pub w: u32, pub h: u32, pub png: Arc<String> }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BlobAsset { pub id: String, pub name: String, pub mesh: Arc<MeshData> }
+pub struct BlobAsset { pub id: String, pub name: String, pub mesh: Arc<MeshData>,
+    /// Fotogrammi dopo il primo, per i modelli che si deformano nel tempo (tessuti, fluidi, shape key arrivati da Blender)
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "sequenza")] pub seq: Vec<Arc<MeshData>> }
+impl BlobAsset {
+    pub fn new(id: &str, name: &str, mesh: MeshData) -> Self { BlobAsset { id: id.into(), name: name.into(), mesh: Arc::new(mesh), seq: vec![] } }
+    /// Il modello alla fase 0..1. `fluida`: tra un fotogramma e l'altro si passa gradualmente, quando i vertici sono gli stessi.
+    pub fn fotogramma(&self, fase: f32, fluida: bool) -> MeshData {
+        let n = self.seq.len(); let q = |i: usize| if i == 0 { &self.mesh } else { &self.seq[i.min(n) - 1] }; let x = fase.clamp(0.0, 1.0) * n as f32; let i = x as usize; let (a, b) = (q(i), q((i + 1).min(n))); let u = x - i as f32; if u < 1e-3 || a.pos.len() != b.pos.len() || a.idx != b.idx || !fluida { return (**if u < 0.5 { a } else { b }).clone(); }
+        let mut m = (**a).clone(); for k in 0..m.pos.len() { m.pos[k] = a.pos[k].lerp(b.pos[k], u); m.nrm[k] = a.nrm[k].lerp(b.nrm[k], u).normalize_or(a.nrm[k]); } m
+    }
+}
+/// I fotogrammi si salvano compatti: posizioni a 16 bit dentro il loro ingombro, e ciò che non cambia si scrive una volta sola.
+mod sequenza {
+    use super::*; use crate::scambio::{b64d, b64e, fj, fl, uj, ul}; use serde_json::{json, Value as J};
+    pub fn serialize<S: Serializer>(v: &[Arc<MeshData>], s: S) -> Result<S::Ok, S::Error> {
+        let mut o: Vec<J> = vec![]; let mut pr: Option<&Arc<MeshData>> = None; for m in v { let (lo, hi) = m.bounds(); let d = (hi - lo).max(glam::Vec3::splat(1e-6)); let p: Vec<u8> = m.pos.iter().flat_map(|p| ((*p - lo) / d * 65535.0).round().to_array()).flat_map(|x| (x as u16).to_le_bytes()).collect(); let n: Vec<u8> = m.nrm.iter().flat_map(|n| (*n * 127.0).round().to_array()).map(|x| x as i8 as u8).collect(); let mut j = json!({"b": lo.to_array().iter().chain(&d.to_array()).collect::<Vec<_>>(), "p": b64e(&p), "n": b64e(&n)});
+            if pr.is_none_or(|q| q.uv != m.uv) { j["u"] = fj(m.uv.iter().flat_map(|u| u.to_array())); } if pr.is_none_or(|q| q.idx != m.idx) { j["i"] = uj(m.idx.iter().copied()); } if pr.is_none_or(|q| q.col != m.col) { j["c"] = if m.col.iter().all(|c| *c == [1.0; 4]) { json!("") } else { fj(m.col.iter().flatten().copied()) }; } pr = Some(m); o.push(j); } o.serialize(s)
+    }
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<Arc<MeshData>>, D::Error> {
+        let v: Vec<J> = Deserialize::deserialize(d)?; let mut o: Vec<Arc<MeshData>> = vec![]; for j in v { let b: Vec<f32> = j["b"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default(); if b.len() != 6 { return Err(serde::de::Error::custom("fotogramma senza ingombro")); } let (lo, dd) = (glam::Vec3::from_slice(&b), glam::Vec3::from_slice(&b[3..])); let k = |k: &str| j[k].as_str().map(b64d); let pos: Vec<glam::Vec3> = k("p").unwrap_or_default().chunks_exact(6).map(|c| { let q = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]) as f32 / 65535.0; lo + dd * glam::vec3(q(0), q(2), q(4)) }).collect(); let n = pos.len();
+            let mut m = MeshData { nrm: k("n").unwrap_or_default().chunks_exact(3).map(|c| glam::vec3(c[0] as i8 as f32, c[1] as i8 as f32, c[2] as i8 as f32).normalize_or(glam::Vec3::Y)).collect(), pos, ..Default::default() }; let pr = o.last(); m.uv = match &j["u"] { J::Null => pr.map(|q| q.uv.clone()).unwrap_or_default(), x => fl(x).chunks_exact(2).map(|c| glam::vec2(c[0], c[1])).collect() }; m.idx = match &j["i"] { J::Null => pr.map(|q| q.idx.clone()).unwrap_or_default(), x => ul(x) }; m.col = match &j["c"] { J::Null => pr.map(|q| q.col.clone()).unwrap_or_default(), x => fl(x).chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect() };
+            m.nrm.resize(n, glam::Vec3::Y); m.uv.resize(n, glam::Vec2::ZERO); m.col.resize(n, [1.0; 4]); if m.idx.iter().any(|i| *i as usize >= n) { return Err(serde::de::Error::custom("fotogramma con indici fuori posto")); } o.push(Arc::new(m)); } Ok(o)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layer { pub id: u32, pub name: String, #[serde(flatten)] pub props: Props, #[serde(default)] pub start: f32, pub dur: f32, #[serde(default = "yes")] pub on: bool, #[serde(default, skip_serializing_if = "Option::is_none")] pub parent: Option<u32>,
@@ -98,8 +122,9 @@ impl Effect {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Project { pub fucina: u32, pub name: String, pub env: Props, #[serde(default)] pub effects: Vec<Effect>, #[serde(default)] pub graphs: Vec<Graph>, #[serde(default)] pub meshes: Vec<MeshAsset>, #[serde(default)] pub sims: Vec<SimAsset>, #[serde(default)] pub clips: Vec<Clip>, #[serde(default)] pub images: Vec<ImageAsset>, #[serde(default)] pub blobs: Vec<BlobAsset>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub rigs: Vec<crate::rig::Rig> }
-impl Default for Project { fn default() -> Self { Project { fucina: 1, name: "Senza titolo".into(), env: Props::new("env"), effects: vec![], graphs: vec![], meshes: vec![], sims: vec![], clips: vec![], images: vec![], blobs: vec![], rigs: vec![] } } }
+pub struct Project { pub fucina: u32, pub name: String, /// identità del progetto: dice a Blender quali oggetti appartengono a questo e non a un altro
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub uid: String, pub env: Props, #[serde(default)] pub effects: Vec<Effect>, #[serde(default)] pub graphs: Vec<Graph>, #[serde(default)] pub meshes: Vec<MeshAsset>, #[serde(default)] pub sims: Vec<SimAsset>, #[serde(default)] pub clips: Vec<Clip>, #[serde(default)] pub images: Vec<ImageAsset>, #[serde(default)] pub blobs: Vec<BlobAsset>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub rigs: Vec<crate::rig::Rig> }
+impl Default for Project { fn default() -> Self { Project { fucina: 1, name: "Senza titolo".into(), uid: String::new(), env: Props::new("env"), effects: vec![], graphs: vec![], meshes: vec![], sims: vec![], clips: vec![], images: vec![], blobs: vec![], rigs: vec![] } } }
 /// JSON a capo e rientrato, ma con gli elenchi di soli numeri (o testi brevi) su una riga: una mesh non diventa un file di centomila righe.
 fn scrivi(v: &serde_json::Value, k: usize, o: &mut String) {
     use serde_json::Value as J; // i numeri a 32 bit tornano alla loro forma più corta

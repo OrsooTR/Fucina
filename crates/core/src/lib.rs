@@ -13,4 +13,6 @@ pub mod eval;
 pub mod presets;
 pub mod libreria;
 pub mod export;
+pub mod gltf;
+pub mod scambio;
 pub const PRELUDE: &str = include_str!("prelude.wgsl");

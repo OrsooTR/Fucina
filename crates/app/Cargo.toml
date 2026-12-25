@@ -19,4 +19,5 @@ egui-wgpu = "0.31.1"
 egui-phosphor = "0.9"
 wgpu = { version = "24", default-features = false, features = ["wgsl", "dx12"] }
 pollster = "0.4"
+zune-jpeg = "0.4"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }

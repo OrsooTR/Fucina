@@ -1,6 +1,6 @@
 //! Fucina: editor 3D di VFX e animazioni per Roblox.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod engine; mod fluid; mod gpu;
+mod blender; mod engine; mod fluid; mod gpu;
 mod libreria; mod ops; mod registro; mod render; mod server; mod sims; mod state; mod tex; mod traccia; mod ui;
 use std::sync::{Arc, Mutex};
 

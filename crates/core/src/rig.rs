@@ -62,6 +62,8 @@ impl Rig {
         Rig { name: "R6".into(), parts, root_y: 3.0, joints: vec![j("RootJoint", 0, 1, [0.; 3], [0.; 3], rn), j("Neck", 1, 2, [0., 1., 0.], [0., -0.5, 0.], rn), j("Right Shoulder", 1, 3, [1., 0.5, 0.], [-0.5, 0.5, 0.], rr), j("Left Shoulder", 1, 4, [-1., 0.5, 0.], [0.5, 0.5, 0.], rl), j("Right Hip", 1, 5, [1., -1., 0.], [0.5, 1., 0.], rr), j("Left Hip", 1, 6, [-1., -1., 0.], [-0.5, 1., 0.], rl)] }
     }) }
     pub fn get(n: &str) -> &'static Rig { match n { "R6" => Rig::r6(), "R15" | "" => Rig::r15(), _ => customs().read().unwrap().get(n).copied().unwrap_or_else(Rig::r15) } }
+    /// Tutti i rig conosciuti, quelli standard per primi.
+    pub fn tutti() -> Vec<&'static Rig> { let mut v = vec![Rig::r15(), Rig::r6()]; let mut a: Vec<&'static Rig> = customs().read().unwrap().values().copied().collect(); a.sort_by(|x, y| x.name.cmp(&y.name)); v.extend(a); v }
     /// Aggiunge un rig personalizzato (mob, boss, creature) a quelli disponibili.
     pub fn register(r: Rig) { if customs().read().unwrap().get(&r.name).is_some_and(|x| **x == r) { return; } customs().write().unwrap().insert(r.name.clone(), Box::leak(Box::new(r))); }
     /// Rotazione di riposo tra le due parti: identità nei rig standard, qualunque in quelli personalizzati.

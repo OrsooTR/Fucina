@@ -1065,6 +1065,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wgpu",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
