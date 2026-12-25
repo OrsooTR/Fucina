@@ -1,10 +1,15 @@
+pub mod anime;
 pub mod value;
 pub mod schema;
 pub mod texnodes;
 pub mod mesh;
+pub mod forme3d;
+pub mod fx3d;
 pub mod rig;
+pub mod sagome;
 pub mod project;
 pub mod eval;
 pub mod presets;
+pub mod libreria;
 pub mod export;
 pub const PRELUDE: &str = include_str!("prelude.wgsl");

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prepara i dati per il banco di prova: dump ufficiale delle API -> data.luau, lavori dell'app -> case_*.luau.
-Uso: gen.py <API-Dump.json> [preset ...]   (con `fucina --headless` avviato)"""
+Uso: gen.py <API-Dump.json> [preset | tutto | lib:<elemento della libreria> ...]   (con `fucina --headless` avviato)"""
 import json, os, re, sys, urllib.request, base64
 here = os.path.dirname(os.path.abspath(__file__)); dump = json.load(open(sys.argv[1])); C = {c["Name"]: c for c in dump["Classes"]}
 src = open(f"{here}/../../studio/Plugin.luau").read() + open(f"{here}/../../studio/Player.luau").read()
@@ -58,10 +58,11 @@ def everything():
     e = call("edit", ops=[{"op": "new", "type": "effect", "name": "Tutto", "dur": 1.5}] + L); print("  tutto:", len(L), "livelli", e.get("problems", "")); return e["done"][0]["id"]
 for pre in sys.argv[2:] or [p["id"] for p in call("schema")["presets"]] + ["tutto"]:
     if pre == "tutto": eff = everything()
+    elif pre.startswith("lib:"): call("file", action="new"); i = pre[4:]; pre = "lib_" + re.sub("[^a-z0-9]+", "_", i.split("/")[-1]); eff = call("library", action="add", id=i)["effect"]
     else: call("file", action="new"); eff = call("edit", ops=[{"op": "preset", "id": pre}])["done"][0]["effect"]
     if pre == "explosion": call("edit", ops=[{"op": "sim_set", "sim": s["id"], "params": {"res": "48"}} for s in call("project")["sims"]])
     call("studio", action="send", effect=eff, wait=0); job = json.loads(http("/studio/poll?place=prova")); pk = job["package"]; files = {}
     hs = [i["hash"] for i in pk["images"].values()] + [h for i in pk["images"].values() for h in i["maps"].values()] + list(pk["meshes"])
-    for h in dict.fromkeys(hs): b = http("/studio/blob/" + h).decode(); files["/studio/blob/" + h] = b if len(b) < 400000 and h in pk["meshes"] else f"#LEN:{len(base64.b64decode(b))}"
+    for h in dict.fromkeys(hs): b = http("/studio/blob/" + h).decode(); files["/studio/blob/" + h] = b if h in pk["meshes"] else f"#LEN:{len(base64.b64decode(b))}"
     n = max(2, int(pk["dur"] * 60) + 8); st = call("state", effect=eff, times=[round(i / 60, 6) for i in range(n)], full=True)
     open(f"{here}/case_{pre}.luau", "w").write("return { job = " + lit(json.dumps(job)) + ", state = " + lit(json.dumps(st)) + ", files = {" + ",".join(f"[{q(k)}]={lit(v)}" for k, v in files.items()) + "} }"); print(pre, len(pk["layers"]), "livelli", len(pk["images"]), "texture", len(pk["meshes"]), "mesh", os.path.getsize(f"{here}/case_{pre}.luau") // 1024, "KB")

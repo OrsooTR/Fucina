@@ -38,10 +38,12 @@ pub fn node_source(sp: &Spec, code: Option<&str>) -> String {
         let n = p.name; if n == "code" { continue; }
         match p.kind { Kind::Float => l += &format!("let {n} = u.p[{i}].x; "), Kind::Int | Kind::Enum(_) => l += &format!("let {n} = i32(round(u.p[{i}].x)); "), Kind::Bool => l += &format!("let {n} = u.p[{i}].x > 0.5; "), Kind::Vec2 => l += &format!("let {n} = u.p[{i}].xy; "), Kind::Vec3 | Kind::Color => l += &format!("let {n} = u.p[{i}].xyz; "), Kind::Curve | Kind::Gradient => { fns += &format!("fn L_{n}(x: f32) -> vec4f {{ return lutrow({row}.0, x); }}\n"); row += 1; } _ => {} }
     }
-    format!("{}\n{fns}\nfn node(uv: vec2f, px: vec2i) -> vec4f {{ {l}\n{{\n{}\n}}\n}}\n@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {{ let sz = textureDimensions(outt); if (id.x >= sz.x || id.y >= sz.y) {{ return; }} let uv = (vec2f(id.xy) + 0.5) / vec2f(sz); textureStore(outt, id.xy, node(uv, vec2i(id.xy))); }}\n", fucina_core::PRELUDE, code.unwrap_or(sp.wgsl))
+    // il riquadro rimpicciolisce il disegno attorno al centro senza perderne i bordi
+    let quadro = if sp.param("riquadro").is_some() { "let uv = (uv - 0.5) / max(riquadro, 0.05) + 0.5;" } else { "" };
+    format!("{}\n{fns}\nfn node(uv: vec2f, px: vec2i) -> vec4f {{ {l}\n{{ {quadro}\n{}\n}}\n}}\n@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {{ let sz = textureDimensions(outt); if (id.x >= sz.x || id.y >= sz.y) {{ return; }} let uv = (vec2f(id.xy) + 0.5) / vec2f(sz); textureStore(outt, id.xy, node(uv, vec2i(id.xy))); }}\n", fucina_core::PRELUDE, code.unwrap_or(sp.wgsl))
 }
 /// Un nodo dipende dal tempo se il suo codice legge T() o se ha parametri animati.
-fn timed(n: &GNode) -> bool { let s = n.props.spec(); n.props.p.values().any(|p| p.animated()) || matches!(s.id, "t.fluid" | "t.render" | "t.image" | "t.wgsl" | "t.time" | "t.echo") || s.wgsl.contains("T()") || (s.wgsl.contains("fbm(") && s.param("evolve").map_or(s.id == "t.flame" || s.id == "t.puff" || s.id == "t.slash", |_| n.props.f("evolve", 0.0) > 0.0)) || (s.wgsl.contains("worley(") && s.param("evolve").is_some() && n.props.f("evolve", 0.0) > 0.0) }
+fn timed(n: &GNode) -> bool { let s = n.props.spec(); n.props.p.values().any(|p| p.animated()) || matches!(s.id, "t.fluid" | "t.render" | "t.image" | "t.wgsl" | "t.time" | "t.echo") || s.wgsl.contains("T()") || s.wgsl.contains("scatto(") || (s.wgsl.contains("fbm(") && s.param("evolve").map_or(s.id == "t.flame" || s.id == "t.puff" || s.id == "t.slash", |_| n.props.f("evolve", 0.0) > 0.0)) || (s.wgsl.contains("worley(") && s.param("evolve").is_some() && n.props.f("evolve", 0.0) > 0.0) }
 
 impl TexEngine {
     pub fn new(g: &Gpu) -> TexEngine {
@@ -65,6 +67,12 @@ impl TexEngine {
         let t = self.g.target(256, 4, HALF, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST); self.g.q.write_texture(t.tex.as_image_copy(), bytemuck::cast_slice(&d), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 8), rows_per_image: None }, wgpu::Extent3d { width: 256, height: 4, depth_or_array_layers: 1 }); let t = Arc::new(t); self.luts.insert(k, t.clone()); t
     }
     fn image(&mut self, pr: &Project, id: &str) -> Option<Arc<Tex>> { let a = pr.image(id)?; if let Some(e) = self.imgs.get(id) { if Arc::ptr_eq(&e.0, &a.png) { return Some(e.1.clone()); } } use base64::Engine; let b = base64::engine::general_purpose::STANDARD.decode(a.png.as_bytes()).ok()?; let (w, h, px) = unpng(&b).ok()?; let t = Arc::new(self.g.upload8(w, h, &px, false)); self.imgs.insert(id.into(), (a.png.clone(), t.clone())); Some(t) }
+    fn campo(&self, pz: &[fucina_core::sagome::Pezzo], r: usize) -> Arc<Tex> { let d: Vec<u16> = fucina_core::sagome::campo(pz, r, 2.4).iter().flat_map(|v| [f16(*v), 0, 0, 0]).collect(); let t = self.g.target(r as u32, r as u32, HALF, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST); self.g.q.write_texture(t.tex.as_image_copy(), bytemuck::cast_slice(&d), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r as u32 * 8), rows_per_image: None }, wgpu::Extent3d { width: r as u32, height: r as u32, depth_or_array_layers: 1 }); Arc::new(t) }
+    /// Il campo di distanza di una sagoma, calcolato una volta e riusato.
+    fn sagoma(&mut self, p: &Props, ph: f32, size: u32) -> Arc<Tex> {
+        use fucina_core::sagome::*; let testo = p.kind == "t.testo"; let r = if size <= 128 { 96 } else if testo { 384 } else { 224 }; if testo { let (a, b, c) = (p.s("testo"), p.f("stretta", 0.0), p.f("inclina", 0.0)); let h = h64(("testo", a, (b * 200.0) as i32, (c * 10.0) as i32, r)); if let Some(t) = self.luts.get(&h) { return t.clone(); } let t = self.campo(&scritta(a, b, c), r); self.luts.insert(h, t.clone()); return t; } let id = p.s("forma"); let n = p.f("punte", ph); let n = if n < 0.5 { trova(id).map_or(0.0, |s| s.n) } else { n.round() }; let k = p.f("carattere", ph); let sm = p.i("seme", 0.0) as u32; let h = h64(("sagoma", id, n.to_bits(), (k * 500.0) as i32, sm, r)); if let Some(t) = self.luts.get(&h) { return t.clone(); }
+        let t = self.campo(&disegna(id, n, k, sm), r); self.luts.insert(h, t.clone()); t
+    }
     fn run(&mut self, enc: &mut wgpu::CommandEncoder, p: &Props, pipe: &wgpu::ComputePipeline, ph: f32, lp: bool, size: u32, pass: (u32, u32), inp: &[Option<Arc<Tex>>], prev: Option<&Arc<Tex>>) -> Arc<Tex> {
         let sp = p.spec(); let mut u = [[0f32; 4]; 30]; let mask = inp.iter().enumerate().fold(0, |m, (i, t)| m | ((t.is_some() as i32) << i)); u[0] = [ph, lp as u8 as f32, size as f32, 0.0]; u[1] = [pass.0 as f32, pass.1 as f32, mask as f32, 0.0];
         for (i, q) in sp.params.iter().enumerate().take(28) { let g = p.g(q.name); u[i + 2] = match &q.kind { Kind::Vec2 => { let v = g.v2(ph); [v.x, v.y, 0.0, 0.0] } Kind::Vec3 | Kind::Color => { let v = g.v3(ph); [v.x, v.y, v.z, 0.0] } Kind::Enum(o) => [o.iter().position(|x| *x == g.s()).unwrap_or(0) as f32, 0.0, 0.0, 0.0], Kind::Float | Kind::Int | Kind::Bool => [g.f(ph), 0.0, 0.0, 0.0], _ => [0.0; 4] }; }
@@ -89,7 +97,7 @@ impl TexEngine {
             "t.echo" => { let s = g.input(id, 0)?; let k = p.i("samples", 0.0).clamp(2, 24) as u32; let span = p.f("span", ph); let mut prev = None; for i in 0..k { let q = ph - span * (1.0 - (i + 1) as f32 / k as f32); let q = if lp { q.rem_euclid(1.0) } else { q.max(0.0) }; let a = self.eval(enc, pr, g, s, q, size, host, memo, depth + 1); let r = self.run(enc, p, &pipe, ph, lp, size, (i, k), &[a], prev.as_ref()); prev = Some(r); } prev? }
             _ => {
                 let mut inp: Vec<Option<Arc<Tex>>> = vec![]; match sp.id {
-                    "t.image" => inp.push(self.image(pr, p.s("image"))), "t.render" => { let q = p.clone(); inp.push(host.effect_frame(p.s("effect"), &q, ph, size)) }
+                    "t.image" => inp.push(self.image(pr, p.s("image"))), "t.sagoma" | "t.testo" => inp.push(Some(self.sagoma(p, ph, size))), "t.render" => { let q = p.clone(); inp.push(host.effect_frame(p.s("effect"), &q, ph, size)) }
                     "t.fluid" => { if let Some((a, b)) = host.sim_frame(p.s("sim"), ph, lp) { if let Some((b, w)) = b { let mix = Props::new("t.mix").with("amount", w); let mp = self.pipe(&mix).ok()?; let m = self.run(enc, &mix, &mp, 0.0, false, size, (0, 1), &[Some(a), Some(b)], None); inp.push(Some(m)); } else { inp.push(Some(a)); } } else { inp.push(None) } }
                     _ => for s in 0..sp.inputs.len().min(4) { inp.push(match g.input(id, s) { Some(f) => self.eval(enc, pr, g, f, ph, size, host, memo, depth + 1), None => None }); } }
                 let np = match sp.passes { Passes::One => 1, Passes::Fixed(k) => k, Passes::Blur => 2, Passes::Jfa => 32 - (size - 1).leading_zeros() + 2, Passes::Steps => p.i("steps", ph).max(1) as u32 }; let mut prev = None; for i in 0..np { let r = self.run(enc, p, &pipe, ph, lp, size, (i, np), &inp, prev.as_ref()); prev = Some(r); } prev?
@@ -110,4 +118,12 @@ impl TexEngine {
         };
         let tex = one(self, None, "color")?; let mut maps = vec![]; if g.out.s("maps") == "pbr" { for (s, k) in [(2, "normal"), (3, "roughness"), (4, "metalness"), (5, "emissive")] { if let Some(t) = one(self, Some(s), k) { maps.push((k, t)); } } } Some(Atlas { tex, grid: (cx, cy), pixel: g.out.b("pixel", 0.0), hash, maps })
     }
+}
+/// Quanto il disegno è opaco lungo il perimetro delle celle (0..255): sopra poche unità si vede un taglio netto attorno alla particella.
+pub fn taglio(px: &[u8], g: &Graph) -> u8 {
+    let (w, (gx, gy)) = (g.size(), g.grid()); let (cw, ch) = (w / gx.max(1), w / gy.max(1)); let pad = if gx * gy > 1 { (cw as f32 * g.out.f("padding", 0.0) / 100.0).round() as u32 } else { 0 }; if cw < 8 + 2 * pad || ch < 8 + 2 * pad { return 0; }
+    let a = |x: u32, y: u32| px.get(((y * w + x) * 4 + 3) as usize).copied().unwrap_or(0); let mut conta = [0u32; 256]; let (x1, y1) = (cw - 1 - pad, ch - 1 - pad);
+    for r in 0..gy { for c in 0..gx { let (x0, y0) = (c * cw, r * ch); for i in pad..=x1 { conta[a(x0 + i, y0 + pad) as usize] += 1; conta[a(x0 + i, y0 + y1) as usize] += 1; } for i in pad..=y1 { conta[a(x0 + pad, y0 + i) as usize] += 1; conta[a(x0 + x1, y0 + i) as usize] += 1; } } }
+    // i punti isolati non contano: serve almeno una decina di pixel
+    let mut s = 0; for v in (0..256).rev() { s += conta[v]; if s >= 10 { return v as u8; } } 0
 }

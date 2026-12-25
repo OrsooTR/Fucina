@@ -78,6 +78,7 @@ pub fn mod_specs() -> Vec<Spec> {
     let n = Spec::new; const O: &str = "Modificatori";
     vec![
         n("m.transform", "Trasforma", O, "Sposta, ruota, scala i vertici").v3("pos", [0.0; 3], -500.0, 500.0, "Spostamento").v3("rot", [0.0; 3], -3600.0, 3600.0, "Rotazione").v3("scale", [1.0; 3], -100.0, 100.0, "Scala"),
+        n("m.uvluce", "Ombra cartoon nelle UV", O, "Stende la texture secondo la luce: in basso i toni in ombra, in alto quelli chiari. Con la superficie energia dà volumi in stile anime senza bisogno di luci").v2("luce", [55.0, 40.0], -180.0, 180.0, "Altezza e direzione della luce").f("contrasto", 1.0, 0.1, 4.0, "Quanto è netto il passaggio").f("sposta", 0.0, -1.0, 1.0, "Più in luce o più in ombra").i("colonne", 4, 1, 8, "Colonne del foglio di texture"),
         n("m.twist", "Torci", O, "Avvita lungo un asse").f("angle", 90.0, -7200.0, 7200.0, "Gradi in totale").en("axis", &["y", "x", "z"], "Asse"),
         n("m.bend", "Piega", O, "Curva la mesh").f("angle", 45.0, -720.0, 720.0, "Gradi").en("axis", &["y", "x", "z"], "Lungo quale asse").f("dir", 0.0, -360.0, 360.0, "Verso quale lato"),
         n("m.taper", "Rastrema", O, "Scala la sezione lungo un asse").cv("curve", &[(0.0, 1.0), (1.0, 0.2)], 0.0, 3.0, "Scala dal basso all'alto").en("axis", &["y", "x", "z"], "Asse"),
@@ -116,7 +117,7 @@ fn cone(base: Vec3, tip: Vec3, r: f32, sides: usize) -> MeshData {
     for i in 0..sides { let (t0, t1) = (i as f32 / sides as f32 * TAU, (i + 1) as f32 / sides as f32 * TAU); let p = |t: f32| base + (a * t.cos() + b * t.sin()) * r; let (p0, p1) = (p(t0), p(t1)); let n = (p1 - p0).cross(tip - p0).normalize_or(Vec3::Y); let v0 = m.v(p0, n, vec2(i as f32 / sides as f32, 1.0)); let v1 = m.v(p1, n, vec2((i + 1) as f32 / sides as f32, 1.0)); let v2 = m.v(tip, n, vec2((i as f32 + 0.5) / sides as f32, 0.0)); m.idx.extend([v0, v1, v2]); }
     m
 }
-fn ico(detail: i32) -> MeshData {
+pub fn ico(detail: i32) -> MeshData {
     let t = (1.0 + 5f32.sqrt()) / 2.0; let mut p: Vec<Vec3> = [(-1., t, 0.), (1., t, 0.), (-1., -t, 0.), (1., -t, 0.), (0., -1., t), (0., 1., t), (0., -1., -t), (0., 1., -t), (t, 0., -1.), (t, 0., 1.), (-t, 0., -1.), (-t, 0., 1.)].iter().map(|a| vec3(a.0, a.1, a.2).normalize()).collect();
     let mut f: Vec<[u32; 3]> = vec![[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
     for _ in 0..detail { let mut c = std::collections::HashMap::new(); let mut g = vec![]; for t in &f { let mut mid = |a: u32, b: u32| *c.entry((a.min(b), a.max(b))).or_insert_with(|| { p.push(((p[a as usize] + p[b as usize]) * 0.5).normalize()); p.len() as u32 - 1 }); let (a, b, d) = (mid(t[0], t[1]), mid(t[1], t[2]), mid(t[2], t[0])); g.extend([[t[0], a, d], [t[1], b, a], [t[2], d, b], [a, b, d]]); } f = g; }
@@ -181,7 +182,7 @@ pub fn generate(g: &Props, t: f32, blob: &dyn Fn(&str) -> Option<MeshData>) -> M
         "g.petals" => { let (l, w, op, cu, inn, cup) = (f("length"), f("width"), f("open"), f("curl"), f("inner"), f("cup")); let n = i("count").max(1); let one = MeshData::grid(4, i("rows"), |u, v| { let x = (u - 0.5) * 2.0; let pw = (v * PI).sin().max(0.0).powf(0.7) * (1.0 - v * 0.25) + 0.12 * (1.0 - v); let steps = 24; let mut p = Vec2::ZERO; for s in 0..steps { let q = (s as f32 + 0.5) / steps as f32; if q > v { break; } let a = (90.0 - op - cu * q).to_radians(); p += vec2(a.cos(), a.sin()) * l / steps as f32; } vec3(x * w * 0.5 * pw, p.y + cup * x * x * pw, -(inn + p.x)) }); let mut m = MeshData::default(); for k in 0..n { m.append(&one, Mat4::from_rotation_y(k as f32 / n as f32 * TAU)); } m }
         "g.blade" => { let (l, w, th, cv, tp) = (f("length"), f("width"), f("thick"), f("curve"), f("tip")); let mut m = MeshData::grid(4, i("rows"), |u, v| { let k = if v > 1.0 - tp { ((1.0 - v) / tp).max(0.0).powf(0.6) } else { 1.0 }; let a = u * TAU; let c = vec3(0.0, v * l, cv * v * v); let (sx, sz) = match (u * 4.0).round() as i32 % 4 { 0 => (0.0, 1.0), 1 => (1.0, 0.0), 2 => (0.0, -1.0), _ => (-1.0, 0.0) }; let _ = a; c + vec3(sx * th * 0.5 * k, 0.0, sz * w * 0.5 * k) }); m.flat(); m }
         "g.import" => { let mut m = blob(g.s("data")).unwrap_or_else(|| box_mesh(Vec3::ONE)); let s = f("scale"); for p in &mut m.pos { *p *= s; } m }
-        _ => box_mesh(Vec3::ONE),
+        _ => crate::fx3d::genera(g, t).or_else(|| crate::forme3d::genera(g, t)).unwrap_or_else(|| box_mesh(Vec3::ONE)),
     }
 }
 
@@ -189,6 +190,7 @@ pub fn modify(m: &mut MeshData, g: &Props, t: f32) {
     let f = |n: &str| g.f(n, t); let (lo, hi) = m.bounds(); let ax = |n: &str| match g.s(n) { "x" => 0usize, "z" => 2, _ => 1 }; let ext = (hi - lo).max(Vec3::splat(1e-5));
     match g.kind.as_str() {
         "m.transform" => { let x = Mat4::from_scale_rotation_translation(g.v3("scale", t), euler(g.v3("rot", t)), g.v3("pos", t)); let o = m.clone(); *m = MeshData::default(); m.append(&o, x); }
+        "m.uvluce" => { let l = g.v2("luce", t); let (a, b) = (l.x.to_radians(), l.y.to_radians()); let l = Vec3::new(a.cos() * b.sin(), a.sin(), -a.cos() * b.cos()); let c = g.i("colonne", t).max(1) as f32; let (k, sp) = (f("contrasto"), f("sposta")); for i in 0..m.pos.len() { let q = (0.5 + 0.5 * m.nrm[i].dot(l) - 0.5) * k + 0.5 + sp; let col = ((m.pos[i] * 0.21).dot(Vec3::new(1.0, 0.6, 0.8)).sin() * 0.5 + 0.5) * 0.7 + 0.15; m.uv[i] = Vec2::new(col / c, q.clamp(0.01, 0.99)); } }
         "m.twist" => { let a = ax("axis"); let an = f("angle").to_radians(); for p in &mut m.pos { let k = (p[a] - lo[a]) / ext[a]; let d = [Vec3::X, Vec3::Y, Vec3::Z][a]; *p = Quat::from_axis_angle(d, an * k) * *p; } m.recalc(); }
         "m.bend" => { let a = ax("axis"); let tot = f("angle").to_radians(); if tot.abs() > 1e-4 { let d = [Vec3::X, Vec3::Y, Vec3::Z][a]; let side = Quat::from_axis_angle(d, f("dir").to_radians()) * if a == 1 { Vec3::X } else { Vec3::Y }; let r = ext[a] / tot; for p in &mut m.pos { let h = p[a] - lo[a]; let s = p.dot(side); let rest = *p - d * p[a] - side * s; let th = h / r; let q = r - s; *p = rest + d * (lo[a] + th.sin() * q) + side * (r - th.cos() * q); } m.recalc(); } }
         "m.taper" => { let a = ax("axis"); let c = g.n("curve", t); for p in &mut m.pos { let k = c.at((p[a] - lo[a]) / ext[a]); for j in 0..3 { if j != a { p[j] *= k; } } } m.recalc(); }

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum Space { Effect, Texture, Mesh, Fluid, Anim, Export }
+pub enum Space { Effect, Texture, Mesh, Fluid, Anim, Export, Library }
 #[derive(Clone, Debug)]
 pub struct View { pub space: Space, pub effect: String, pub layer: Option<u32>, pub graph: String, pub node: Option<u32>, pub mesh: String, pub sim: String, pub clip: String, pub joint: String, pub t: f32, pub playing: bool, pub looping: bool, pub speed: f32, pub orbit: Orbit }
 impl Default for View { fn default() -> Self { View { space: Space::Effect, effect: String::new(), layer: None, graph: String::new(), node: None, mesh: String::new(), sim: String::new(), clip: String::new(), joint: "RightUpperArm".into(), t: 0.0, playing: true, looping: true, speed: 1.0, orbit: Orbit::default() } } }
@@ -27,7 +27,7 @@ impl Config { pub fn load() -> Config { let c: Config = std::fs::read_to_string(
 pub struct Studio { pub jobs: VecDeque<J>, pub results: HashMap<u64, J>, pub last: Option<Instant>, pub place: String, pub blobs: HashMap<String, Arc<String>>, pub progress: String, pub next: u64, pub pending: Option<u64>, pub warnings: Vec<String>, pub places: HashMap<String, Instant>, pub target: Option<String> }
 impl Studio { pub fn connected(&self) -> bool { self.last.is_some_and(|t| t.elapsed().as_secs() < 25) } }
 
-pub struct Core { pub pr: Project, pub rev: u64, pub path: Option<PathBuf>, pub dirty: bool, undo: Vec<Arc<Project>>, redo: Vec<Arc<Project>>, snap: Arc<Project>, pub eng: Engine, pub view: View, pub studio: Studio, pub cfg: Config, pub log: VecDeque<(bool, String)>, pub quit: bool, pub gui: bool, pub shot: Shot, pub logged: u64, pub wake: Option<egui::Context> }
+pub struct Core { pub pr: Project, pub rev: u64, pub path: Option<PathBuf>, pub dirty: bool, undo: Vec<Arc<Project>>, redo: Vec<Arc<Project>>, snap: Arc<Project>, pub eng: Engine, pub view: View, pub studio: Studio, pub cfg: Config, pub log: VecDeque<(bool, String)>, pub quit: bool, pub gui: bool, pub shot: Shot, pub logged: u64, pub wake: Option<egui::Context>, pub banco: crate::libreria::Banco, pub sue: crate::libreria::Sue }
 #[derive(Default)]
 pub enum Shot { #[default] None, Want, Asked, Done(u32, u32, Vec<u8>) }
 pub type Shared = Arc<Mutex<Core>>;
@@ -35,11 +35,11 @@ pub const RUNTIME: &str = include_str!("../../../studio/Player.luau");
 pub const PLUGIN: &str = include_str!("../../../studio/Plugin.luau");
 
 impl Core {
-    pub fn new(eng: Engine) -> Core { let mut c = Core { pr: Project::default(), rev: 0, path: None, dirty: false, undo: vec![], redo: vec![], snap: Arc::new(Project::default()), eng, view: View::default(), studio: Studio::default(), cfg: Config::load(), log: VecDeque::new(), quit: false, gui: false, shot: Shot::None, logged: 0, wake: None }; c.starter(); c }
+    pub fn new(eng: Engine) -> Core { let mut c = Core { pr: Project::default(), rev: 0, path: None, dirty: false, undo: vec![], redo: vec![], snap: Arc::new(Project::default()), eng, view: View::default(), studio: Studio::default(), cfg: Config::load(), log: VecDeque::new(), quit: false, gui: false, shot: Shot::None, logged: 0, wake: None, banco: Default::default(), sue: crate::libreria::Sue::load() }; c.starter(); c }
     fn starter(&mut self) { self.pr = Project { name: "Nuovo progetto".into(), ..Default::default() }; self.add_preset("slash", None); self.snap = Arc::new(self.pr.clone()); self.undo.clear(); self.redo.clear(); self.dirty = false; self.path = None; }
     pub fn new_project(&mut self, empty: bool) { self.eng.atlas.clear(); if empty { self.pr = Project { name: "Nuovo progetto".into(), ..Default::default() }; self.pr.effects.push(Effect::new("effetto", "Effetto", 1.5)); self.snap = Arc::new(self.pr.clone()); self.undo.clear(); self.redo.clear(); self.path = None; self.dirty = false; } else { self.starter(); } self.view = View { orbit: self.view.orbit, ..Default::default() }; self.fix_view(); self.touch(); self.dirty = false; }
     pub fn say(&mut self, s: impl Into<String>) { self.logged += 1; self.log.push_back((false, s.into())); if self.log.len() > 200 { self.log.pop_front(); } }
-    pub fn fail(&mut self, s: impl Into<String>) { self.logged += 1; self.log.push_back((true, s.into())); if self.log.len() > 200 { self.log.pop_front(); } }
+    pub fn fail(&mut self, s: impl Into<String>) { let s = s.into(); crate::registro::riga(&s); self.logged += 1; self.log.push_back((true, s)); if self.log.len() > 200 { self.log.pop_front(); } }
     pub fn touch(&mut self) { self.rev += 1; self.dirty = true; }
     /// Chiude una modifica: da qui in poi Annulla torna allo stato precedente.
     pub fn commit(&mut self) { if self.pr != *self.snap { self.undo.push(self.snap.clone()); if self.undo.len() > 200 { self.undo.remove(0); } self.redo.clear(); self.snap = Arc::new(self.pr.clone()); } }

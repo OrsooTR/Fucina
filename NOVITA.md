@@ -2,6 +2,13 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.2.0 - 2026-12-25
+
+- **Fucina Launcher** installa Fucina, la aggiorna da solo a ogni apertura e la avvia.
+- Menu **Aiuto**: manuale, ricerca degli aggiornamenti, registro degli errori e versione in uso.
+- Il registro degli errori resta salvato anche se Fucina si chiude da sola: serve a capire cosa è successo.
+- Se fissi Fucina sulla barra delle applicazioni, riparte sempre dal launcher e quindi aggiornata.
+
 ## 0.1.0 - 2026-12-25
 
 - **Effetti**: 16 tipi di livello su una timeline con curve, dalle particelle ai crateri, e 14 preset da modificare.

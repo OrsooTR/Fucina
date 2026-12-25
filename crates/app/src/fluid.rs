@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 struct T3 { v: wgpu::TextureView }
 pub struct Sim { n: [u32; 3], vel: [T3; 2], dye: [T3; 3], prs: [T3; 2], div: T3, curl: T3, lit: T3, pub time: f32, pub frame: u32 }
-pub struct Baked { pub hash: u64, pub frames: Vec<Arc<Tex>>, pub fps: f32, sim: Option<Sim>, total: u32, warm: u32 }
+pub struct Baked { pub hash: u64, pub frames: Vec<Arc<Tex>>, sim: Option<Sim>, total: u32, warm: u32 }
 pub struct FluidEngine { g: Gpu, p: HashMap<&'static str, wgpu::ComputePipeline>, smp: wgpu::Sampler, fire: HashMap<u64, Arc<Tex>>, pub baked: HashMap<String, Baked>, pub live: Option<(String, u64, Sim, Tex)> }
 
 impl FluidEngine {
@@ -46,7 +46,7 @@ impl FluidEngine {
     pub fn is_ready(&self, a: &SimAsset) -> bool { self.baked.get(&a.id).is_some_and(|b| b.hash == hash_json(a) && b.sim.is_none()) }
     /// Avanza il bake di `n` fotogrammi. Restituisce il progresso 0..1.
     pub fn bake_some(&mut self, a: &SimAsset, n: u32) -> f32 {
-        let h = hash_json(a); if self.baked.get(&a.id).map_or(true, |b| b.hash != h) { let sim = self.create(a); self.baked.insert(a.id.clone(), Baked { hash: h, frames: vec![], fps: a.props.f("fps", 0.0), sim: Some(sim), total: a.props.i("frames", 0.0).clamp(4, 128) as u32, warm: a.props.i("warmup", 0.0).max(0) as u32 }); }
+        let h = hash_json(a); if self.baked.get(&a.id).map_or(true, |b| b.hash != h) { let sim = self.create(a); self.baked.insert(a.id.clone(), Baked { hash: h, frames: vec![], sim: Some(sim), total: a.props.i("frames", 0.0).clamp(4, 128) as u32, warm: a.props.i("warmup", 0.0).max(0) as u32 }); }
         let mut b = self.baked.remove(&a.id).unwrap(); if let Some(mut s) = b.sim.take() { for _ in 0..n { let mut enc = self.g.enc(); self.step(&mut s, a, &mut enc); if s.frame > b.warm { let t = self.target(256); self.render(&s, a, &mut enc, &t, None); b.frames.push(Arc::new(t)); } self.g.q.submit([enc.finish()]); if self.g.soft { self.g.dev.poll(wgpu::Maintain::Wait); } if b.frames.len() as u32 >= b.total { break; } } if (b.frames.len() as u32) < b.total { b.sim = Some(s); } }
         let k = if b.sim.is_none() { 1.0 } else { (b.frames.len() as f32 / b.total as f32).min(0.999) }; self.baked.insert(a.id.clone(), b); k
     }

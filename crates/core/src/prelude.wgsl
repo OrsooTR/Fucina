@@ -96,3 +96,13 @@ fn sdBox(p: vec2f, b: vec2f, r: f32) -> f32 { let q = abs(p) - b + r; return len
 fn rgb2hsv(c: vec3f) -> vec3f { let K = vec4f(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0); let p = mix(vec4f(c.bg, K.wz), vec4f(c.gb, K.xy), step(c.b, c.g)); let q = mix(vec4f(p.xyw, c.r), vec4f(c.r, p.yzx), step(p.x, c.r)); let d = q.x - min(q.w, q.y); return vec3f(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x); }
 fn hsv2rgb(c: vec3f) -> vec3f { let p = abs(fract(c.xxx + vec3f(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0); return c.z * mix(vec3f(1.0), clamp(p - 1.0, vec3f(0.0), vec3f(1.0)), c.y); }
 fn over(b: vec4f, f: vec4f) -> vec4f { let a = f.a + b.a * (1.0 - f.a); if (a < 1e-5) { return vec4f(mix(b.rgb, f.rgb, 0.5), 0.0); } return vec4f((f.rgb * f.a + b.rgb * b.a * (1.0 - f.a)) / a, a); }
+/// Tavolozza a quattro colori lungo un tono 0..1: inchiostro, corpo (0.4), chiaro (0.75), nucleo (1).
+fn pal4(t0: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f { let t = sat(t0); if (t < 0.4) { return mix(a, b, t / 0.4); } if (t < 0.75) { return mix(b, c, (t - 0.4) / 0.35); } return mix(c, d, (t - 0.75) / 0.25); }
+/// Gradino morbido di un pixel attorno a zero: 0 sotto, 1 sopra.
+fn aa(x: f32) -> f32 { let w = 0.75 / res(); return ss(-w, w, x); }
+/// Tempo a scatti: il disegno cambia `k` volte per ciclo, come un'animazione fatta a mano.
+fn scatto(k: i32) -> f32 { return floor(T() * f32(max(k, 1)) + 0.001) * step(0.5, f32(k)); }
+/// Distanza da un segmento che va dallo spessore `ra` allo spessore `rb`. y = posizione lungo il segmento.
+fn cuneo(p: vec2f, a: vec2f, b: vec2f, ra: f32, rb: f32) -> vec2f { let pa = p - a; let ba = b - a; let h = sat(dot(pa, ba) / max(dot(ba, ba), 1e-7)); return vec2f(length(pa - ba * h) - mix(ra, rb, h), h); }
+/// Unisce due distanze con un raccordo morbido.
+fn fuso(a: f32, b: f32, k: f32) -> f32 { let h = sat(0.5 + 0.5 * (b - a) / max(k, 1e-5)); return mix(b, a, h) - k * h * (1.0 - h); }

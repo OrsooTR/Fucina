@@ -54,6 +54,12 @@ impl MeshAsset {
     pub fn new(id: &str, name: &str, gen: Props) -> Self { MeshAsset { id: id.into(), name: name.into(), gen, mods: vec![] } }
     pub fn with(mut self, m: Props) -> Self { self.mods.push(Modif { props: m, on: true }); self }
     pub fn animated(&self) -> bool { self.gen.p.values().any(|p| p.animated()) || self.mods.iter().any(|m| m.on && m.props.p.values().any(|p| p.animated())) }
+    /// Istanti (0..1) in cui fotografare una mesh che si trasforma: fitti dove cambia in fretta, radi dove è ferma. Con pochi fotogrammi il movimento resta leggibile.
+    pub fn fasi(&self, n: usize) -> Vec<f32> {
+        if n < 2 { return vec![0.0]; } const N: usize = 120; let mut c = vec![0.0f32; N + 1]; for i in 1..=N { c[i] = 0.3 / N as f32; } let num = |v: Value| -> [f32; 3] { match v { Value::F(x) => [x, 0.0, 0.0], Value::V2(v) => [v.x, v.y, 0.0], Value::V3(v) => v.to_array(), _ => [0.0; 3] } };
+        for (k, p) in self.gen.p.iter().chain(self.mods.iter().filter(|m| m.on).flat_map(|m| &m.props.p)) { if !p.animated() { continue; } let v: Vec<[f32; 3]> = (0..=N).map(|i| num(p.at(i as f32 / N as f32))).collect(); let d: Vec<f32> = v.windows(2).map(|w| (0..3).map(|j| (w[1][j] - w[0][j]).abs()).sum()).collect(); let tot: f32 = d.iter().sum(); if tot < 1e-5 { continue; } let peso = if matches!(k.as_str(), "rompe" | "esplode" | "crolla") { 2.2 } else { 1.0 }; for i in 0..N { c[i + 1] += d[i] / tot * peso; } }
+        for i in 1..=N { c[i] += c[i - 1]; } let tot = c[N]; let mut o: Vec<f32> = vec![0.0]; let mut i = 0; for k in 1..n - 1 { let z = tot * k as f32 / (n - 1) as f32; while i < N && c[i] < z { i += 1; } let ultimo = (o[k - 1] * N as f32).round() as usize; o.push((i.max(ultimo + 1).min(N - (n - 1 - k))) as f32 / N as f32); } o.push(1.0); o
+    }
     pub fn build(&self, t: f32, proj: &Project) -> MeshData { let mut m = mesh::generate(&self.gen, t, &|b| proj.blobs.iter().find(|x| x.id == b).map(|x| (*x.mesh).clone())); for q in &self.mods { if q.on { mesh::modify(&mut m, &q.props, t); } } m.sanitize(); m }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,14 +96,25 @@ impl Project {
     pub fn register_rigs(&self) { for r in &self.rigs { crate::rig::Rig::register(r.clone()); } }
     pub fn save(&self) -> String { serde_json::to_string_pretty(self).unwrap() }
     /// Unisce un altro progetto (preset, libreria): rinomina gli id in conflitto e aggiorna i riferimenti. Restituisce l'id del primo effetto importato.
-    pub fn merge(&mut self, mut o: Project) -> Option<String> {
+    pub fn merge(&mut self, o: Project) -> Option<String> { self.merge_mappa(o).0 }
+    /// Come merge, ma dice anche quali risorse hanno cambiato nome: (tipo, prima, dopo).
+    pub fn merge_mappa(&mut self, mut o: Project) -> (Option<String>, Vec<(&'static str, String, String)>) {
         let mut map: Vec<(&'static str, String, String)> = vec![];
         macro_rules! ren { ($f:ident, $k:literal) => { for x in o.$f.iter_mut() { if let Some(e) = self.$f.iter().find(|e| e.id == x.id) { let mut c = x.clone(); c.name = e.name.clone(); if *e != c || $k == "effect" { let n = self.free_id($k, &x.id); map.push(($k, x.id.clone(), n.clone())); x.id = n; } } } }; }
         ren!(images, "image"); ren!(blobs, "blob"); ren!(sims, "sim"); ren!(graphs, "graph"); ren!(meshes, "mesh"); ren!(clips, "clip"); ren!(effects, "effect");
         let fix = |p: &mut Props| { let sp = p.spec(); for s in &sp.params { if let crate::schema::Kind::Asset(k) = s.kind { if let Some(v) = p.p.get_mut(s.name) { if let Value::S(x) = &mut v.v { if let Some(m) = map.iter().find(|m| m.0 == k && m.1 == *x) { *x = m.2.clone(); } } } } } };
         for g in &mut o.graphs { for n in &mut g.nodes { fix(&mut n.props); } } for m in &mut o.meshes { fix(&mut m.gen); } for e in &mut o.effects { for l in &mut e.layers { fix(&mut l.props); } }
         let first = o.effects.first().map(|e| e.id.clone());
-        macro_rules! ext { ($($f:ident),*) => { $(for x in o.$f { if !self.$f.iter().any(|e| e.id == x.id) { self.$f.push(x); } })* }; } ext!(images, blobs, sims, graphs, meshes, clips, effects); for r in o.rigs { if !self.rigs.iter().any(|e| e.name == r.name) { crate::rig::Rig::register(r.clone()); self.rigs.push(r); } } first
+        macro_rules! ext { ($($f:ident),*) => { $(for x in o.$f { if !self.$f.iter().any(|e| e.id == x.id) { self.$f.push(x); } })* }; } ext!(images, blobs, sims, graphs, meshes, clips, effects); for r in o.rigs { if !self.rigs.iter().any(|e| e.name == r.name) { crate::rig::Rig::register(r.clone()); self.rigs.push(r); } } (first, map)
+    }
+    /// Copia con dentro solo una risorsa e tutto ciò da cui dipende: serve a salvarla da sola o a portarla altrove.
+    pub fn estrai(&self, tipo: &'static str, id: &str) -> Project {
+        let mut presi: Vec<(&'static str, String)> = vec![(tipo, id.into())]; let mut i = 0;
+        while i < presi.len() { let (k, id) = presi[i].clone(); i += 1; let mut vedi = |p: &Props| for s in &p.spec().params { if let crate::schema::Kind::Asset(k) = s.kind { let v = p.s(s.name); if !v.is_empty() && !presi.iter().any(|x| x.0 == k && x.1 == v) { presi.push((k, v.into())); } } };
+            match k { "effect" => if let Some(e) = self.effect(&id) { for l in &e.layers { vedi(&l.props); } }, "graph" => if let Some(g) = self.graph(&id) { for n in &g.nodes { vedi(&n.props); } }, "mesh" => if let Some(m) = self.mesh(&id) { vedi(&m.gen); for q in &m.mods { vedi(&q.props); } }, "clip" => if let Some(c) = self.clip(&id) { vedi(&c.props); }, "sim" => if let Some(x) = self.sims.iter().find(|x| x.id == id) { vedi(&x.props); }, _ => {} } }
+        let c = |k: &str, id: &str| presi.iter().any(|x| x.0 == k && x.1 == id); let mut o = self.clone(); o.effects.retain(|x| c("effect", &x.id)); o.graphs.retain(|x| c("graph", &x.id)); o.meshes.retain(|x| c("mesh", &x.id)); o.sims.retain(|x| c("sim", &x.id)); o.clips.retain(|x| c("clip", &x.id)); o.images.retain(|x| c("image", &x.id)); o.blobs.retain(|x| c("blob", &x.id));
+        // l'effetto chiesto va per primo: chi unisce il progetto riceve il suo identificativo
+        if tipo == "effect" { o.effects.sort_by_key(|e| e.id != id); } let usati: Vec<String> = o.effects.iter().flat_map(|e| &e.layers).filter(|l| l.props.kind == "rig").map(|l| l.props.s("rig").to_string()).chain(o.clips.iter().map(|c| c.props.s("rig").to_string())).collect(); o.rigs.retain(|r| usati.contains(&r.name)); o
     }
     /// Riferimenti a risorse che non esistono più.
     pub fn broken(&self) -> Vec<String> { let mut o = vec![]; let mut chk = |w: &str, p: &Props| for s in &p.spec().params { if let crate::schema::Kind::Asset(k) = s.kind { let v = p.s(s.name); if !v.is_empty() && !self.ids(k).iter().any(|i| i.0 == v) { o.push(format!("{w}: {} punta a '{v}' che non esiste", s.name)); } } }; for e in &self.effects { for l in &e.layers { chk(&format!("{}/{}", e.name, l.name), &l.props); } } for g in &self.graphs { for n in &g.nodes { chk(&g.name, &n.props); } } for c in &self.clips { chk(&c.name, &c.props); } o }

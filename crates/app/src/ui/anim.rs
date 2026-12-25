@@ -12,8 +12,8 @@ use glam::{vec3, Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, HashSet};
 
 type Pose = BTreeMap<String, (Vec3, Vec3)>;
-pub struct Dope { px: f32, x0: f32, y: f32, sel: HashSet<(String, i32)>, drag: Option<(f32, Clip)>, band: Option<Pos2>, pub phys: bool, pose: Option<Pose>, keys: Vec<(String, f32, Vec3, Vec3, Ease)>, fitted: String, report: Option<(Clip, Vec<String>)>, ghost: bool }
-impl Default for Dope { fn default() -> Self { Dope { px: 400.0, x0: -0.03, y: 0.0, sel: HashSet::new(), drag: None, band: None, phys: true, pose: None, keys: vec![], fitted: String::new(), report: None, ghost: false } } }
+pub struct Dope { px: f32, x0: f32, y: f32, sel: HashSet<(String, i32)>, drag: Option<(f32, Clip)>, band: Option<Pos2>, pub phys: bool, pose: Option<Pose>, keys: Vec<(String, f32, Vec3, Vec3, Ease)>, fitted: String, report: Option<(Clip, Vec<String>)> }
+impl Default for Dope { fn default() -> Self { Dope { px: 400.0, x0: -0.03, y: 0.0, sel: HashSet::new(), drag: None, band: None, phys: true, pose: None, keys: vec![], fitted: String::new(), report: None } } }
 fn q(t: f32) -> i32 { (t * 1000.0).round() as i32 }
 pub fn part_it(n: &str) -> String { let (s, b) = if let Some(b) = n.strip_prefix("Right") { (" destro", b.trim()) } else if let Some(b) = n.strip_prefix("Left") { (" sinistro", b.trim()) } else { ("", n) }; let f = |s: &str| s.replace("destro", "destra").replace("sinistro", "sinistra"); match b { "LowerTorso" => "Bacino".into(), "UpperTorso" | "Torso" => "Busto".into(), "Head" => "Testa".into(), "UpperArm" | "Arm" => format!("Braccio{s}"), "LowerArm" => format!("Avambraccio{s}"), "Hand" => format!("Mano{}", f(s)), "UpperLeg" | "Leg" => format!("{}{}", if b == "Leg" { "Gamba" } else { "Coscia" }, f(s)), "LowerLeg" => format!("Polpaccio{s}"), "Foot" => format!("Piede{s}"), "Weapon" => "Arma".into(), "HumanoidRootPart" => "Radice".into(), _ => n.into() } }
 fn swap(n: &str) -> String { if let Some(b) = n.strip_prefix("Right") { format!("Left{b}") } else if let Some(b) = n.strip_prefix("Left") { format!("Right{b}") } else { n.into() } }

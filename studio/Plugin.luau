@@ -67,6 +67,7 @@ function B.mesh(l, pk, con, w)
 	local function one(hash)
 		local p = meshPart(hash, pk) p.DoubleSided = l.p.DoubleSided local sf, tx = l.p.surface, con[l.p.texture] p.Color = c3(first(l, "Color"))
 		if sf == "decal" then p.Transparency = 1 local d = Instance.new("Decal") set(d, "TextureContent", tx, w) d.Parent = p
+		elseif sf == "energia" then p.Material = Enum.Material.Neon p.DoubleSided = false if tx then p.Color = Color3.new(0, 0, 0) local d = Instance.new("Decal") set(d, "TextureContent", tx, w) d.Parent = p end
 		elseif sf == "neon" then p.Material = Enum.Material.Neon elseif sf == "forcefield" then p.Material = Enum.Material.ForceField if tx then set(p, "TextureContent", tx, w) end elseif sf == "glass" then p.Material = Enum.Material.Glass if tx then set(p, "TextureContent", tx, w) end
 		else p.Material = Enum.Material.SmoothPlastic if tx then local im = pk.images[l.p.texture] if next(im.maps) then local m = { ColorMap = tx } for k, h in im.maps do m[({ normal = "NormalMap", roughness = "RoughnessMap", metalness = "MetalnessMap", emissive = "EmissiveMask" })[k]] = imageContent(h, im.size) end local ok, sa = pcall(function() return AssetService:CreateSurfaceAppearanceAsync(m) end) if ok then sa.Parent = p else w.SurfaceAppearance = tostring(sa) set(p, "TextureContent", tx, w) end else set(p, "TextureContent", tx, w) end end end return p
 	end
@@ -81,7 +82,7 @@ function B.trail(l, _, con, w)
 	for _, k in { "Lifetime", "MinLength", "LightEmission", "LightInfluence", "Brightness", "TextureLength" } do set(e, k, first(l, k), w) end set(e, "FaceCamera", l.p.FaceCamera, w) e.TextureMode = Enum.TextureMode[l.p.TextureMode] e.Color = cs(l.p.Color) e.Transparency = ns(l.p.Transparency) e.WidthScale = ns(l.p.WidthScale) if con[l.p.Texture] then set(e, "TextureContent", con[l.p.Texture], w) end e.Parent = p return p
 end
 function B.light(l) local p = carrier("l") local e = Instance.new(l.p.type .. "Light") e.Brightness = first(l, "Brightness") e.Range = first(l, "Range") e.Color = c3(first(l, "Color")) e.Shadows = l.p.Shadows if l.p.type ~= "Point" then e.Angle = first(l, "Angle") e.Face = Enum.NormalId.Front end e.Parent = p return p end
-function B.debris(l, pk) if not l.meshes then return nil end local p = meshPart(l.meshes[1], pk) p.Material = Enum.Material[l.p.material] p.Color = c3(first(l, "Color")) return p end
+function B.debris(l, pk, con, w) if not l.meshes then return nil end local p = meshPart(l.meshes[1], pk) local en, tx = l.p.material == "Energy", con[l.p.texture] p.Material = if en then Enum.Material.Neon else Enum.Material[l.p.material] p.Color = c3(first(l, "Color")) if en and tx then p.Color = Color3.new(0, 0, 0) local d = Instance.new("Decal") set(d, "TextureContent", tx, w) d.Parent = p end return p end
 
 local function buildClip(c)
 	local ks = Instance.new("KeyframeSequence") ks.Name = c.name ks.Loop = c.loop ks.Priority = Enum.AnimationPriority[c.priority] local at = {} local times = {} local function slot(t) local k = math.floor(t * 10000 + 0.5) if not at[k] then at[k] = { t = t, p = {}, m = {} } times[#times + 1] = k end return at[k] end

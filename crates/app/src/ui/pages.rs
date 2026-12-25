@@ -1,6 +1,5 @@
 //! Pannelli degli spazi di lavoro: Effetto, Texture, Mesh, Fluidi, Export.
-use super::labels::nice;
-use super::widgets::{num, param, props};
+use super::widgets::{num, props};
 use super::*;
 use fucina_core::presets;
 use fucina_core::schema::*;
@@ -39,7 +38,8 @@ impl App {
     }
 
     fn library(&mut self, ui: &mut Ui, c: &mut Core) {
-        let mut tab = self.lib_tab; let w = ui.available_width(); if segmented(ui, &mut tab, &[(false, "Libreria"), (true, "Progetto")], w) { self.lib_tab = tab; } ui.add_space(3.0); if tab { self.assets(ui, c); return; }
+        let mut tab = self.lib_tab; let w = ui.available_width(); if segmented(ui, &mut tab, &[(false, "Aggiungi"), (true, "Progetto")], w) { self.lib_tab = tab; } ui.add_space(3.0); if tab { self.assets(ui, c); return; }
+        let (r, p) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click()); ui.painter().rect_filled(r, 7.0, mix(BG1, ACC, if p.hovered() { 0.30 } else { 0.18 })); ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, ic::SQUARES_FOUR, txt(18.0), ACC); ui.painter().text(r.left_center() + vec2(34.0, -7.0), Align2::LEFT_CENTER, "Apri la libreria", semi(12.5), Color32::WHITE); ui.painter().text(r.left_center() + vec2(34.0, 8.0), Align2::LEFT_CENTER, format!("{} elementi anime da regolare", super::libreria::migliaia(fucina_core::libreria::voci().len())), txt(10.5), DIM); if p.on_hover_text("Effetti, forme 3D, particelle, texture e colori (F7)").clicked() { c.view.space = Space::Library; } ui.add_space(4.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "aggiungi", "Aggiungi un livello", true, |ui| { let w = (ui.available_width() - 4.0) / 2.0; let ks = &reg().layers; for r in ks.chunks(2) { ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; for k in r { let sp = spec(k); let (r, p) = ui.allocate_exact_size(vec2(w, 27.0), Sense::click()); ui.painter().rect_filled(r, 5.0, if p.hovered() { BG3 } else { BG2 }); ui.painter().text(r.left_center() + vec2(15.0, 0.0), Align2::CENTER_CENTER, kind_icon(k), txt(14.5), kind_col(k)); ui.painter().with_clip_rect(r.shrink(3.0)).text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, sp.label, txt(11.5), TEXT); if p.on_hover_text(sp.doc).clicked() { self.add_layer(c, k); } } }); } });
             section(ui, "preset", "Preset", true, |ui| { ui.horizontal(|ui| { ui.label(RichText::new("Palette").color(DIM)); let cur = self.pal.map_or("Originale", |i| presets::PALS[i].0); ComboBox::from_id_salt("pal").width(ui.available_width() - 4.0).selected_text(cur).show_ui(ui, |ui| { if ui.selectable_label(self.pal.is_none(), "Originale").clicked() { self.pal = None; } for (i, (n, p)) in presets::PALS.iter().enumerate() { let (r, q) = ui.allocate_exact_size(vec2(ui.available_width().max(170.0), 21.0), Sense::click()); if q.hovered() || self.pal == Some(i) { ui.painter().rect_filled(r, 4.0, BG3); } for (k, h) in [p.ink, p.body, p.light, p.core].iter().enumerate() { ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(6.0 + k as f32 * 13.0, 5.0), vec2(12.0, 11.0)), 1.0, rgb(hex(*h))); } ui.painter().text(r.left_center() + vec2(66.0, 0.0), Align2::LEFT_CENTER, *n, txt(12.0), TEXT); if q.clicked() { self.pal = Some(i); ui.close_menu(); } } }); });
@@ -121,5 +121,4 @@ impl App {
         }));
         CentralPanel::default().frame(Frame::new().fill(BG0)).show(ctx, |ui| { let l = c.view.layer.take(); self.viewport(ui, c); c.view.layer = l; });
     }
-    #[allow(dead_code)] fn _u(ui: &mut Ui, s: &PSpec, p: &mut Param, n: &Names) -> bool { param(ui, s, p, None, n, Id::NULL) && !nice(s.name).is_empty() }
 }

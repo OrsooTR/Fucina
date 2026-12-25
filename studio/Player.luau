@@ -120,7 +120,7 @@ K.mesh = {
 		local surf = l.p.surface local im = h.images[l.p.texture or ""]
 		for k = 0, s.n - 1 do
 			local c = s.parts[k] local lt = t - l.t0 - N(l, "copy_delay", 0) * k local on = lt >= 0 and lt <= l.dur
-			local fr = if s.frames > 1 then clamp(floor(N(l, "morph", lt) * (s.frames - 1) + 0.5) + 1, 1, s.frames) else 1
+			local fr = 1 if s.frames > 1 then local m, ph = N(l, "morph", lt), l.phases if ph then while fr < s.frames and m >= (ph[fr] + ph[fr + 1]) * 0.5 do fr += 1 end else fr = clamp(floor(m * (s.frames - 1) + 0.5) + 1, 1, s.frames) end end
 			for i, q in c.set do
 				if not on or i ~= fr then if not q.hid then q.hid = true q.p.CFrame = CFrame.new(0, -9999, 0) end continue end
 				q.hid = false
@@ -130,7 +130,9 @@ K.mesh = {
 				q.p.Size = V3(math.max(math.abs(S.X) * q.base.X, 0.001), math.max(math.abs(S.Y) * q.base.Y, 0.001), math.max(math.abs(S.Z) * q.base.Z, 0.001))
 				q.p.CFrame = w * CFrame.new(q.off * S)
 				local tr = N(l, "Transparency", lt) local br = N(l, "Brightness", lt)
-				if q.tex and surf == "decal" then
+				if surf == "energia" then
+					q.p.Transparency = tr if q.tex then q.tex.Transparency = tr q.tex.Color3 = C(l, "Color", lt, br) else q.p.Color = C(l, "Color", lt, math.min(br, 1)) end
+				elseif q.tex and surf == "decal" then
 					q.tex.Transparency = tr q.tex.Color3 = C(l, "Color", lt, br)
 					local uo, us = V2(l, "uv_offset", lt) + V2(l, "uv_scroll", 0) * lt, V2(l, "uv_scale", lt)
 					if N(l, "flipbook", 0) > 0 and im then local nf = im.cols * im.rows local fps = N(l, "flip_fps", 0) local x = if fps > 0 then lt * fps else lt / l.dur * nf x = if im.loop and fps > 0 then x % nf else math.min(x, nf - 1) x = floor(x) us = Vector2.new(1 / im.cols, 1 / im.rows) uo = Vector2.new(x % im.cols, x // im.cols) * us end
@@ -177,25 +179,40 @@ local function bounce(p, v, g, e, fl, t)
 	end
 	return p, ang
 end
+-- pezzi che non rimbalzano: la stessa formula di eval.rs
+local function arc(d) local c = clamp(d.Y, -1, 1) if c > 0.99999 then return CFrame.identity end if c < -0.99999 then return CFrame.fromAxisAngle(Vector3.xAxis, math.pi) end return CFrame.fromAxisAngle(V3(d.Z, 0, -d.X).Unit, math.acos(c)) end
+local function flyTo(mo, o, q, d, v, g, dr, rad, life, w0, w1, t)
+	local fr = if dr > 0.01 then (1 - math.exp(-dr * t)) / dr else t local an = (1 - math.exp(-1.5 * t)) / 1.5
+	if mo == "rise" then local a = w0 * TAU + t * 3 * (0.5 + w1) local r = rad * (0.25 + 0.5 * w0) return V3(o.X + (q.X - o.X) * 0.6 + math.cos(a) * r, q.Y + v * fr + v * 0.12 * t, o.Z + (q.Z - o.Z) * 0.6 + math.sin(a) * r), an, Vector3.yAxis
+	elseif mo == "orbit" then local r = rad * (0.75 + 0.35 * w0) local a = w1 * TAU + t * v / math.max(rad, 0.1) local y = (w0 - 0.5) * rad * 0.6 + math.sin(t * 2 + w1 * TAU) * rad * 0.06 return V3(o.X + math.cos(a) * r, o.Y + y, o.Z + math.sin(a) * r), t, V3(-math.sin(a), 0, math.cos(a))
+	elseif mo == "implode" then local u = clamp(t / life, 0, 1) local e = d * ((1 - u * u) * v * life * 0.5) local a = u * u * 2.2 * (w0 + 0.4) e = V3(e.X * math.cos(a) - e.Z * math.sin(a), e.Y, e.X * math.sin(a) + e.Z * math.cos(a)) return o + e, an, if e.Magnitude > 1e-4 then -e.Unit else Vector3.yAxis end
+	local z = d * (v * math.exp(-dr * t)) - V3(0, g * t, 0) return q + d * (v * fr) - V3(0, 0.5 * g * t * t, 0), an, if z.Magnitude > 1e-4 then z.Unit else d
+end
 K.debris = {
 	start = function(h, l, s)
-		local w, sc = world(h, l, l.t0) local sd = N(l, "seed", 0) + l.id * 31 local tpl = tplOf(h, l) s.o = {}
-		local fr = floorAt(h, w.Position) local gy = if fr then fr.Position.Y else w.Position.Y local mat = Enum.Material[l.p.material] or Enum.Material.Slate
+		local w, sc = world(h, l, l.t0) local sd = N(l, "seed", 0) + l.id * 31 local tpl = tplOf(h, l) s.o = {} s.w = w.Position s.sc = sc
+		local fr = floorAt(h, w.Position) local gy = if fr then fr.Position.Y else w.Position.Y local en = l.p.material == "Energy" local mat = if en then Enum.Material.Neon else Enum.Material[l.p.material] or Enum.Material.Slate
 		for i = 0, math.max(1, floor(N(l, "count", 0) * Fucina.Quality)) - 1 do
 			local r = rng(sd, i) local life = r:range(l.p.life[1], l.p.life[2]) local a = r:f() * TAU local th = rad(math.sqrt(r:f()) * N(l, "spread", 0))
 			local d = w:VectorToWorldSpace(V3(math.sin(th) * math.cos(a), math.cos(th), math.sin(th) * math.sin(a))) local z = r:range(l.p.size[1], l.p.size[2]) * sc
-			local q = w.Position + w:VectorToWorldSpace(V3(math.cos(a), 0, math.sin(a))) * N(l, "radius", 0) * math.sqrt(r:f()) * sc local v = d * r:range(l.p.Speed[1], l.p.Speed[2]) * sc
-			local ax = r:dir() local pr = V3(1, 0.6 + 0.5 * r:f(), 0.7 + 0.5 * r:f()) r:f() local ph = r:f() * 6
-			local p = if tpl then part(h, tpl) else block(h) p.Material = mat local c = V(l, "Color", 0) * (0.85 + 0.3 * r:f()) p.Color = if fr and mat ~= Enum.Material.Neon and l.p.Color[1] < 0 then fr.Instance.Color else Color3.new(c.X, c.Y, c.Z)
-			s.o[i] = { p = p, q = q, v = v, life = life, ax = ax, sz = (if tpl then p.Size else Vector3.one) * pr * z, ph = ph, fl = gy + z * 0.35 }
+			local q = w.Position + w:VectorToWorldSpace(V3(math.cos(a), 0, math.sin(a))) * N(l, "radius", 0) * math.sqrt(r:f()) * sc local v = r:range(l.p.Speed[1], l.p.Speed[2]) * sc
+			local ax = r:dir() local pr = V3(1, 0.6 + 0.5 * r:f(), 0.7 + 0.5 * r:f()) local sh = 0.8 + 0.4 * r:f() local ph = r:f() * 6 local w0 = r:f() local w1 = r:f()
+			local p = if tpl then part(h, tpl) else block(h) p.Material = mat local c = V(l, "Color", 0) * sh local dc = p:FindFirstChildWhichIsA("Decal") if en then pr = Vector3.one end
+			if not dc then p.Color = if fr and not en and mat ~= Enum.Material.Neon and l.p.Color[1] < 0 then fr.Instance.Color else Color3.new(c.X, c.Y, c.Z) end
+			s.o[i] = { p = p, q = q, d = d, v = v, life = life, ax = ax, sz = (if tpl then p.Size else Vector3.one) * pr * z, z = z, off = (if tpl then p:GetAttribute("Center") else nil) or Vector3.zero, ph = ph, fl = gy + z * 0.35, w0 = w0, w1 = w1, dc = dc, sh = sh }
 		end
 	end,
 	step = function(h, l, s, lt)
-		local g, e, sp, live = N(l, "gravity", 0) * h.scale, N(l, "bounce", 0), rad(N(l, "spin", 0)), false
-		for _, o in s.o do if lt > o.life then if o.p then o.p:Destroy() o.p = nil end else live = true local pos, an = bounce(o.q, o.v, g, e, o.fl, lt) local k = (1 - clamp((lt / o.life - 0.8) / 0.2, 0, 1)) * math.min(lt * 30, 1) o.p.Size = o.sz * math.max(k, 0.02) o.p.CFrame = CFrame.new(pos) * CFrame.fromAxisAngle(o.ax, an * sp + o.ph) end end
+		local g, e, sp, live = N(l, "gravity", 0) * h.scale, N(l, "bounce", 0), rad(N(l, "spin", 0)), false local mo, dr, ra, al = l.p.motion or "bounce", N(l, "Drag", 0), N(l, "radius", 0) * s.sc, l.p.align
+		for _, o in s.o do
+			if lt > o.life then if o.p then o.p:Destroy() o.p = nil end continue end live = true local pos, an, dir, k local u = lt / o.life
+			if mo == "bounce" then pos, an = bounce(o.q, o.d * o.v, g, e, o.fl, lt) dir = o.d k = (1 - clamp((u - 0.8) / 0.2, 0, 1)) * math.min(lt * 30, 1)
+			else pos, an, dir = flyTo(mo, s.w, o.q, o.d, o.v, g, dr, ra, o.life, o.w0, o.w1, lt) k = if mo == "implode" or mo == "orbit" then math.min(u * 5, 1) * (1 - clamp((u - 0.85) / 0.15, 0, 1)) else (1 - u ^ 1.7) * math.min(lt * 40, 1) end
+			k = math.max(k, 0.01) o.p.Size = V3(math.max(o.sz.X * k, 0.001), math.max(o.sz.Y * k, 0.001), math.max(o.sz.Z * k, 0.001)) o.p.CFrame = CFrame.new(pos) * (if al then arc(dir) * CFrame.Angles(0, o.ph, 0) else CFrame.fromAxisAngle(o.ax, an * sp + o.ph)) * CFrame.new(o.off * (o.z * k)) if o.dc then o.dc.Color3 = C(l, "Color", lt, N(l, "Brightness", lt) * o.sh) end
+		end
 		s.dead = not live
 	end,
-	free = true,
+	stop = function() end,
 }
 local function backOut(x) local c = 1.70158 x -= 1 return 1 + (c + 1) * x * x * x + c * x * x end
 K.crater = {
