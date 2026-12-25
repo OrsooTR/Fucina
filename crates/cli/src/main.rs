@@ -21,9 +21,18 @@ fn post(path: &str, body: &J) -> Result<Option<J>, String> {
     let mut o = vec![]; s.read_to_end(&mut o).map_err(e)?; let i = o.windows(4).position(|w| w == b"\r\n\r\n").ok_or("risposta illeggibile")?; let code: u16 = String::from_utf8_lossy(&o[..i]).split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0); let t = &o[i + 4..]; if code == 202 { return Ok(None); } if code != 200 { return Err(format!("Fucina risponde {code}: {}", String::from_utf8_lossy(t))); } serde_json::from_slice(t).map(Some).map_err(|e| e.to_string())
 }
 /// Come post, ma se l'app è chiusa la apre e aspetta che sia pronta.
+/// I canali con cui Claude parla a questo programma non devono passare all'app aperta in sottofondo: resterebbero aperti anche dopo la fine.
+#[cfg(windows)]
+fn non_ereditare() {
+    #[link(name = "kernel32")] unsafe extern "system" { fn GetStdHandle(n: u32) -> isize; fn SetHandleInformation(h: isize, maschera: u32, valori: u32) -> i32; }
+    for n in [-10i32, -11, -12] { unsafe { let h = GetStdHandle(n as u32); if h != 0 && h != -1 { SetHandleInformation(h, 1, 0); } } }
+}
+#[cfg(not(windows))]
+fn non_ereditare() {}
+
 fn ask(path: &str, body: &J, headless: bool) -> Result<Option<J>, String> {
     match post(path, body) { Err(e) if e == "chiusa" || config().is_none() => {} r => return r }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(if cfg!(windows) { "fucina.exe" } else { "fucina" }); let mut c = std::process::Command::new(&exe); if headless { c.arg("--headless"); } c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); c.spawn().map_err(|e| format!("non riesco ad aprire {}: {e}", exe.display()))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(if cfg!(windows) { "fucina.exe" } else { "fucina" }); let mut c = std::process::Command::new(&exe); if headless { c.arg("--headless"); } c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); non_ereditare(); c.spawn().map_err(|e| format!("non riesco ad aprire {}: {e}", exe.display()))?;
     let t = Instant::now(); while t.elapsed().as_secs() < 60 { std::thread::sleep(Duration::from_millis(300)); match post("/api/project", &json!({})) { Ok(_) => return post(path, body), Err(_) => continue } } Err("Fucina non si è avviata entro un minuto".into())
 }
 

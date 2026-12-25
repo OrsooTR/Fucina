@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 /// Come vestire una forma 3D: i colori, e se deve muoversi da sola o restare ferma.
 #[derive(Clone, Copy)]
-pub struct Veste { pub pal: Pal, pub viva: bool }
+pub struct Veste { pub pal: Pal, pub viva: bool,
+    /// quanto davanti al personaggio nasce ciò che si aggiunge; None = secondo il tipo di effetto
+    pub avanti: Option<f32> }
 /// Ciò che serve per disegnare un elemento: il suo progetto, cosa riprodurre, l'inquadratura. Con `tex` si mostra una texture invece di una scena 3D.
 pub struct Scena { pub pr: Project, pub eff: Effect, pub orb: Orbit, pub picco: f32, pub fine: f32, pub tex: Option<String>,
     /// gradi al secondo con cui la vista gira da sola: per le forme ferme
@@ -100,8 +102,8 @@ pub fn scena_sua(s: &Sua, piccola: bool) -> Option<Scena> {
     let mut r = r; if piccola { alleggerisci(&mut r.pr); } Some(r)
 }
 /// Colori e movimento chiesti da Claude: `palette` è un elemento, `animated` falso tiene ferma la forma.
-fn veste(a: &J) -> Veste { Veste { pal: a["palette"].as_str().and_then(|s| lib::EL.iter().find(|e| e.id == s)).map_or(GHIACCIO.pal, |e| e.p), viva: a["animated"].as_bool().unwrap_or(true) } }
-pub const GHIACCIO: Veste = Veste { pal: lib::EL[12].p, viva: true };
+fn veste(a: &J) -> Veste { Veste { pal: a["palette"].as_str().and_then(|s| lib::EL.iter().find(|e| e.id == s)).map_or(GHIACCIO.pal, |e| e.p), viva: a["animated"].as_bool().unwrap_or(true), avanti: a["front"].as_f64().map(|x| x as f32) } }
+pub const GHIACCIO: Veste = Veste { pal: lib::EL[12].p, viva: true, avanti: None };
 /// Applica valori JSON ai comandi di un elemento; cambiando elemento i colori lo seguono.
 pub fn regola(p: &mut Props, j: &J) -> Result<(), String> { if let Some(o) = j.as_object() { if let Some(e) = o.get("elemento").and_then(|e| e.as_str()) { if !lib::EL.iter().any(|x| x.id == e) { return Err(format!("elemento '{e}' inesistente: {}", lib::EL.iter().map(|x| x.id).collect::<Vec<_>>().join(", "))); } lib::cambia_elemento(p, e); } for (k, v) in o { if k != "elemento" { p.set_json(k, v)?; } } } Ok(()) }
 
@@ -109,13 +111,15 @@ impl Core {
     /// Aggiunge un elemento al progetto. `dentro`: i livelli entrano nell'effetto aperto a partire da `t`, altrimenti nasce un effetto nuovo.
     pub fn aggiungi(&mut self, p: &Props, nome: &str, dentro: bool, t: f32, v: Veste) -> Result<J, String> {
         let f = lib::famiglia(&p.kind).ok_or("famiglia inesistente")?; if f.tipo == Tipo::Colori { let e = self.view.effect.clone(); return if lib::ritocchi::ricolora(&mut self.pr, &e, lib::pal_di(p)) { self.touch(); Ok(json!({"recolored": e})) } else { Err("apri prima un effetto da ricolorare".into()) }; }
-        let (pr, id) = lib::costruisci(p, nome).ok_or("non riesco a costruire l'elemento")?; self.innesta(pr, &id, f.tipo, nome, dentro, t, v)
+        let (pr, id) = lib::costruisci(p, nome).ok_or("non riesco a costruire l'elemento")?; let v = Veste { avanti: Some(v.avanti.unwrap_or(match f.cat { "Aure" | "Difese" | "Movimento" => 0.0, _ => 7.0 })), ..v }; self.innesta(pr, &id, f.tipo, nome, dentro, t, v)
     }
     /// Aggiunge al progetto un elemento salvato dall'utente.
     pub fn aggiungi_suo(&mut self, id: &str, dentro: bool, t: f32) -> Result<J, String> { let s = self.sue.mia(id).cloned().ok_or("elemento inesistente")?; if let Some(p) = s.props() { return self.aggiungi(&p, &s.nome, dentro, t, GHIACCIO); } let pr = s.apri().ok_or("il file di questo elemento non è leggibile")?; self.innesta(pr, &s.risorsa, s.tipo(), &s.nome, dentro, t, GHIACCIO) }
     #[allow(clippy::too_many_arguments)]
     fn innesta(&mut self, mut pr: Project, id: &str, tipo: Tipo, nome: &str, dentro: bool, t: f32, v: Veste) -> Result<J, String> {
         if tipo == Tipo::Mesh { let g = pr.mesh(id).ok_or("mesh inesistente")?.gen.kind.clone(); let mut q = livello(&mut pr, &g, id, v.pal); if g == "g.mezzaluna" || g == "g.fendente" { q.set("rot", [62.0f32, 0.0, 0.0]); } let d = if v.viva && !pr.mesh(id).unwrap().animated() { lib::anima(pr.mesh_mut(id).unwrap(), &mut q) } else { 1.0 }; let mut e = Effect::new(&slug(nome), nome, d + 0.2); if g == "g.fiamme" && v.viva { e.looped = true; e.dur = d; } e.add(nome, q, 0.0, d); pr.effects.insert(0, e); }
+        // un livello vuoto fa da centro: spostandolo si sposta tutto l'effetto
+        if let (Some(z), Some(e)) = (v.avanti, pr.effects.first_mut()) { let c = e.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1; let mut figli = 0; for l in &mut e.layers { let p = &l.props; if l.parent.is_none() && p.kind != "rig" && p.spec().param("pos").is_some() && matches!(p.s("attach"), "world" | "") { l.parent = Some(c); figli += 1; } } if figli > 0 { let d = e.dur; e.add("Centro", Props::new("null").with("pos", [0.0f32, 0.0, -z]), 0.0, d); let l = e.layers.pop().unwrap(); e.layers.insert(0, l); } }
         let (nuovo, mappa) = self.pr.merge_mappa(pr); let rin = |k: &str, i: &str| mappa.iter().find(|m| m.0 == k && m.1 == i).map_or(i.to_string(), |m| m.2.clone());
         if tipo == Tipo::Texture { let g = rin("graph", id); self.view.graph = g.clone(); self.touch(); self.fix_view(); return Ok(json!({"graph": g})); } let nuovo = nuovo.ok_or("l'elemento è vuoto")?; let mesh = (tipo == Tipo::Mesh).then(|| rin("mesh", id)); if let Some(m) = &mesh { self.view.mesh = m.clone(); }
         if dentro && self.pr.effect(&self.view.effect).is_some() && self.view.effect != nuovo {
