@@ -563,7 +563,7 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
             chi = (o.data.name, o.type, tuple(tuple(round(x, 6) for x in r) for r in cuoci)) if o.type == "MESH" and not o.modifiers and dove == "effect" else None
             with Forma(o, dg) as me:
                 if me is None or not len(me.polygons):
-                    avv.append(f"{o.name}: non ha facce")
+                    avv.append(f"{o.name}: non ha facce" + (" (se crea istanze, aggiungi il nodo Realize Instances)" if any(x.type == "NODES" for x in o.modifiers) else ""))
                     continue
                 m, tinte, attr, a = aspetto(o, me)
                 avv += a
@@ -838,8 +838,10 @@ def prendi_mesh(d, pr, mostra=True):
     elif ob.mode != "OBJECT":
         solo(ob)
         bpy.ops.object.mode_set(mode="OBJECT")
-    applica(ob, d, vestiti=nuovo or bool(d.get("mat")))
-    st.lega(ob, d["id"], pr, d["rev"], None)
+    l = st.legame(ob)
+    if nuovo or not l or l["rev"] != d["rev"]:
+        applica(ob, d, vestiti=nuovo)
+        st.lega(ob, d["id"], pr, d["rev"], l["layer"] if l else None)
     if mostra:
         solo(ob)
         inquadra()
@@ -854,17 +856,44 @@ def applica(ob, d, vestiti=False):
         m = ob.matrix_world.to_3x3()
         if abs(m.determinant()) > 1e-9 and max(abs(m[i][j] - (i == j)) for i in range(3) for j in range(3)) > 1e-6:
             M = m.inverted()
-    tinte = {k: d["mesh"][k] for k in ("tint", "col", "n") if k in d["mesh"]}
     scrivi_rete(ob.data, d["mesh"], M, misura())
-    h = impronta(tinte)
-    if vestiti or ob.get("fucina_tinte") != h:
-        vecchi = None if vestiti else [s.material for s in ob.material_slots]
-        if vecchi and not d["mesh"].get("tint") and not d["mesh"].get("col") and "fucina_tinte" not in ob:
-            pass
-        else:
-            vesti(ob, d["mesh"], d.get("mat") or _mat_di(ob))
-        ob["fucina_tinte"] = h
+    if vestiti:
+        vesti(ob, d["mesh"], d.get("mat"))
+    else:
+        tingi(ob, d["mesh"])
     ob.data.update()
+
+
+def tingi(ob, j):
+    """Rimette le tinte arrivate da Fucina usando i materiali che l'oggetto ha già: se ne crea uno solo per i colori nuovi."""
+    me = ob.data
+    nf = len(me.polygons)
+    if j.get("col") or me.color_attributes.get("Fucina"):
+        vesti(ob, j, _mat_di(ob))
+        return
+    tinte = np.ones((nf, 3), np.float32)
+    if j.get("tint"):
+        t = da64(j["tint"], "<f4").reshape(-1, 4)
+        tinte[t[:, 0].astype(int)] = t[:, 1:]
+    diverse, chi = np.unique(np.round(tinte, 3), axis=0, return_inverse=True)
+    chi = chi.reshape(-1)
+    slot = [(materiale(s.material)["color"] if s.material and not materiale(s.material)["image"] else [1.0, 1.0, 1.0]) for s in ob.material_slots]
+    if len(diverse) > 24 and not slot:
+        vesti(ob, j, None)
+        return
+    dove = np.zeros(len(diverse), np.int32)
+    for i, d in enumerate(diverse):
+        vicino = min(range(len(slot)), key=lambda k: max(abs(a - b) for a, b in zip(slot[k], d)), default=None)
+        if vicino is not None and max(abs(a - b) for a, b in zip(slot[vicino], d)) < 0.02:
+            dove[i] = vicino
+        elif not slot and all(x > 0.998 for x in d) and len(diverse) == 1:
+            return
+        else:
+            c = [float(x) for x in d]
+            me.materials.append(_materiale("Fucina · #" + "".join(f"{round(x * 255):02x}" for x in c), c))
+            slot.append(c)
+            dove[i] = len(slot) - 1
+    me.polygons.foreach_set("material_index", dove[chi])
 
 
 def _mat_di(ob):
@@ -1018,7 +1047,7 @@ def _pose(ob, ossa, rot, pos, fps, nome, tutte, inizio, radice=None):
     return a, conta
 
 
-def _scatola(nome, parte, k, assi):
+def _scatola(nome, parte, k):
     """Blocco con gli spigoli smussati, già nella posizione di riposo."""
     import bmesh
     bm = bmesh.new()
@@ -1091,7 +1120,7 @@ def personaggio(j, tutte=False):
     for i, p in enumerate(parti):
         if i == 0 and p["name"] == "HumanoidRootPart":
             continue
-        o = bpy.data.objects.new(p["name"], _scatola(p["name"], p, k, None))
+        o = bpy.data.objects.new(p["name"], _scatola(p["name"], p, k))
         coll.objects.link(o)
         o.parent = ob
         g = o.vertex_groups.new(name=p["name"])
@@ -1180,6 +1209,9 @@ def leggi_clip(ob, nome=None, rig="auto"):
         a, b = sc.frame_preview_start, sc.frame_preview_end
         if nostra and abs(a - ob["fucina_inizio"]) < 0.5 and abs(b - (a + ob["fucina_durata"] * fps)) < 1.01:
             b = a + ob["fucina_durata"] * fps
+            # chiavi oltre la fine che avevamo impostato noi: la clip si è allungata
+            if az and az.frame_range[1] > b + 0.6:
+                b = az.frame_range[1]
     elif nla and not az:
         a, b = sc.frame_start, sc.frame_end
     if not az and not nla and not any(pb.constraints for pb in ob.pose.bones) and not _animato(ob):
@@ -1570,6 +1602,14 @@ def _verifica():
         h, ht = st.conto(o, l)
         l["ht"] = ht
         if h != l["h"] and l["h"]:
+            try:
+                altra = chiedi("/blender/mesh?id=" + quote(l["id"]), attesa=20)["rev"]
+            except Errore:
+                altra = l["rev"]
+            if altra != l["rev"]:
+                st.sciogli(o)
+                dillo(f"{o.name} è cambiato sia qui sia in Fucina mentre erano scollegati: li ho separati, così non si perde niente", True)
+                continue
             st.sporchi[o.name] = 0.0
 
 
@@ -1578,7 +1618,7 @@ def _vivi():
     c = opz()
     t = time.monotonic()
     pronti = [n for n, q in st.sporchi.items() if t - q > 0.22 and n not in st.volo]
-    if not pronti:
+    if not pronti or any(w.screen.is_animation_playing for w in bpy.context.window_manager.windows):
         return
     for n in pronti:
         st.sporchi.pop(n, None)

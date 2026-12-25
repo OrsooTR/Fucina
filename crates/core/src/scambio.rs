@@ -43,10 +43,10 @@ pub fn rete_da(j: &J) -> Result<Poli, String> { let mut p = rete_grezza(j)?; p.c
 fn angolo_visto(p: &Poli, ora: f32) -> f32 { let n: Vec<Vec3> = (0..p.f.len() as u32).map(|i| p.normale(i)).collect(); let mut a = ora; for (e, f) in &p.rete().e { if f.len() == 2 && !p.vivi.contains(e) { let (x, y) = (f[0].0 as usize, f[1].0 as usize); if !p.f[x].asp.piatta && !p.f[y].asp.piatta { a = a.max((n[x].dot(n[y]).clamp(-1.0, 1.0).acos().to_degrees() + 1.0).min(180.0)); } } } a }
 /// Mesh di Fucina pronta per Blender. Quelle procedurali partono cotte: tornando diventano modelli a mano.
 pub fn mesh_json(pr: &Project, id: &str, fase: f32) -> Option<J> {
-    let m = pr.mesh(id)?; let (p, a) = if m.editabile() { (m.poly.clone().unwrap(), m.gen.f("angolo", 0.0)) } else { (Arc::new(Poli::da_mesh(&m.build(fase, pr))), 180.0) }; Some(json!({"id": id, "name": m.name, "rev": impronta(&p), "hand": m.editabile(), "mesh": rete_json(&p, a)}))
+    let m = pr.mesh(id)?; let (p, a) = if m.editabile() { (m.poly.clone().unwrap(), m.gen.f("angolo", 0.0)) } else { (Arc::new(Poli::da_mesh(&m.build(fase, pr))), 180.0) }; Some(json!({"id": id, "name": m.name, "rev": mesh_rev(pr, id), "hand": m.editabile(), "mesh": rete_json(&p, a)}))
 }
 /// Impronta della mesh così come la vedrebbe Blender, per sapere se è cambiata senza spedirla.
-pub fn mesh_rev(pr: &Project, id: &str) -> Option<String> { let m = pr.mesh(id)?; Some(if m.editabile() { impronta(m.poly.as_ref().unwrap()) } else { String::new() }) }
+pub fn mesh_rev(pr: &Project, id: &str) -> Option<String> { let m = pr.mesh(id)?; Some(if m.editabile() { impronta(m.poly.as_ref().unwrap()) } else { let mut h = 0xcbf29ce484222325u64; for b in serde_json::to_string(&(&m.gen, &m.mods)).unwrap_or_default().bytes() { h = (h ^ b as u64).wrapping_mul(0x100000001b3); } format!("p{h:016x}") }) }
 impl Project { /// Identità del progetto, creata la prima volta che serve.
     pub fn identita(&mut self) -> String { if self.uid.is_empty() { use std::hash::BuildHasher; let s = std::collections::hash_map::RandomState::new(); self.uid = format!("{:016x}", s.hash_one((std::time::SystemTime::now(), &self.name))); } self.uid.clone() } }
 
