@@ -6,13 +6,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 
+pub mod comandi;
 mod costruisci;
 mod forme;
+mod operazioni;
 mod solidi;
 mod uv;
 #[cfg(test)]
 mod prove;
 pub use forme::FORME;
+pub use operazioni::{applica, op_specs, serve_scelta};
 pub use solidi::Op;
 pub use uv::Stesura;
 
@@ -177,8 +180,12 @@ impl Poli {
     /// Fonde i vertici più vicini della distanza data. Restituisce quanti ne ha tolti.
     pub fn salda(&mut self, v: &BTreeSet<u32>, dist: f32) -> usize { let d = dist.max(1e-6); let c = |p: Vec3| (p / d).floor().as_ivec3(); let mut g: HashMap<IVec3, Vec<u32>> = HashMap::new(); let mut m = HashMap::new(); for i in v { let p = self.v[*i as usize]; let k = c(p); let mut t = None; 'f: for x in -1..=1 { for y in -1..=1 { for z in -1..=1 { if let Some(l) = g.get(&(k + ivec3(x, y, z))) { for j in l { if self.v[*j as usize].distance(p) <= d { t = Some(*j); break 'f; } } } } } } match t { Some(j) => { m.insert(*i, j); } None => g.entry(k).or_default().push(*i) } } let n = m.len(); if n > 0 { self.rimpiazza(&m); self.compatta(); } n }
     pub fn unisci_al_centro(&mut self, v: &BTreeSet<u32>) -> Scelta { let Some(a) = v.iter().next().copied() else { return Scelta::default() }; let c = v.iter().map(|i| self.v[*i as usize]).sum::<Vec3>() / v.len() as f32; self.v[a as usize] = c; self.rimpiazza(&v.iter().skip(1).map(|i| (*i, a)).collect()); let m = self.compatta(); Scelta::vertici(self, m[a as usize]) }
-    /// Copia riflessa attorno a un asse passante per `c`. Con `salda` chi sta sul piano resta unito.
-    pub fn specchia(&mut self, asse: usize, c: f32, tieni_positivo: Option<bool>, soglia: f32) { let mut n = Vec3::ZERO; n[asse] = 1.0; if let Some(p) = tieni_positivo { self.taglia(Vec3::ZERO.with_axis(asse, c), if p { -n } else { n }, true, false); } let mut o = self.clone(); for p in &mut o.v { p[asse] = 2.0 * c - p[asse]; } o.capovolgi(&(0..o.f.len() as u32).collect()); self.accoda(&o, Mat4::IDENTITY); let sul: BTreeSet<u32> = (0..self.v.len() as u32).filter(|i| (self.v[*i as usize][asse] - c).abs() < soglia).collect(); self.salda(&sul, soglia); }
+    /// Copia riflessa attorno a un asse passante per `c`. Ogni vertice che sta sul piano si salda alla propria immagine, mai ad altri pezzi; le facce che ci giacciono sopra finirebbero dentro il solido e spariscono.
+    pub fn specchia(&mut self, asse: usize, c: f32, tieni_positivo: Option<bool>, soglia: f32) {
+        let mut n = Vec3::ZERO; n[asse] = 1.0; if let Some(p) = tieni_positivo { self.taglia(Vec3::ZERO.with_axis(asse, c), if p { -n } else { n }, true, false); } let sul: Vec<bool> = self.v.iter().map(|v| (v[asse] - c).abs() < soglia).collect(); for (v, s) in self.v.iter_mut().zip(&sul) { if *s { v[asse] = c; } } self.f.retain(|f| !f.v.iter().all(|v| sul[*v as usize]));
+        // si salda solo dove il taglio ha lasciato un bordo aperto: chi sfiora il piano con uno spigolo resta un pezzo a sé
+        let bordo: BTreeSet<u32> = self.rete().e.into_iter().filter(|(e, f)| f.len() == 1 && sul[e.0 as usize] && sul[e.1 as usize]).flat_map(|(e, _)| [e.0, e.1]).collect(); let k = self.v.len() as u32; let mut o = self.clone(); for p in &mut o.v { p[asse] = 2.0 * c - p[asse]; } o.capovolgi(&(0..o.f.len() as u32).collect()); self.accoda(&o, Mat4::IDENTITY); self.rimpiazza(&bordo.into_iter().map(|i| (i + k, i)).collect()); self.compatta();
+    }
 
     // -------------------------------------------------------------- semplificare
     /// Riduce i triangoli togliendo prima gli spigoli che si notano meno (errore quadrico). I bordi aperti e gli spigoli vivi resistono.

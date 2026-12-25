@@ -102,15 +102,17 @@ pub fn coerce(k: &Kind, v: Value) -> Result<Value, String> {
     })
 }
 
-pub struct Registry { pub layers: Vec<&'static str>, pub tex: Vec<&'static str>, pub gens: Vec<&'static str>, pub mods: Vec<&'static str>, pub map: HashMap<&'static str, Spec> }
+pub struct Registry { pub layers: Vec<&'static str>, pub tex: Vec<&'static str>, pub gens: Vec<&'static str>, pub mods: Vec<&'static str>, /// operazioni di modellazione
+    pub ops: Vec<&'static str>, pub map: HashMap<&'static str, Spec> }
 pub fn reg() -> &'static Registry {
     static R: OnceLock<Registry> = OnceLock::new();
     R.get_or_init(|| {
-        let mut r = Registry { layers: vec![], tex: vec![], gens: vec![], mods: vec![], map: HashMap::new() };
+        let mut r = Registry { layers: vec![], tex: vec![], gens: vec![], mods: vec![], ops: vec![], map: HashMap::new() };
         for s in layer_specs() { r.layers.push(s.id); r.map.insert(s.id, s); }
         for s in crate::texnodes::specs().into_iter().chain(crate::anime::specs()) { r.tex.push(s.id); r.map.insert(s.id, s); }
         for s in crate::fx3d::specs().into_iter().chain(crate::mesh::gen_specs()).chain(crate::forme3d::specs()) { r.gens.push(s.id); r.map.insert(s.id, s); }
         for s in crate::mesh::mod_specs() { r.mods.push(s.id); r.map.insert(s.id, s); }
+        for s in crate::poli::op_specs() { r.ops.push(s.id); r.map.insert(s.id, s); }
         for s in misc_specs().into_iter().chain(crate::libreria::specs()) { r.map.insert(s.id, s); }
         r
     })
