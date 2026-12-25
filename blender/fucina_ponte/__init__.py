@@ -1,8 +1,8 @@
 # Fucina <-> Blender: modelli, materiali, movimento, personaggi e interi effetti passano da un programma all'altro.
 # Lo stesso file è l'add-on, il suo installatore (-- --installa) e il convertitore senza finestra (-- --converti file uscita.json).
 # SPDX-License-Identifier: GPL-3.0-or-later
-bl_info = {"name": "Fucina", "author": "Fucina", "version": (1, 0, 1), "blender": (4, 2, 0), "location": "Vista 3D > barra laterale (N) > Fucina", "description": "Collegamento dal vivo con Fucina, l'app per VFX e animazioni Roblox", "category": "Import-Export"}
-VERSIONE = "1.0.1"
+bl_info = {"name": "Fucina", "author": "Fucina", "version": (1, 1, 0), "blender": (4, 2, 0), "location": "Vista 3D > barra laterale (N) > Fucina", "description": "Collegamento dal vivo con Fucina, l'app per VFX e animazioni Roblox", "category": "Import-Export"}
+VERSIONE = "1.1.0"
 
 import base64, contextlib, hashlib, http.client, json, math, os, queue, struct, sys, tempfile, threading, time, traceback, uuid, zlib
 from urllib.parse import quote
@@ -956,7 +956,12 @@ def ricorda(testo):
 
 def scelti():
     _, vl = vista()
-    return [o for o in vl.objects.selected if o.type in FORME]
+    return [o for o in vl.objects.selected if portabile(o)]
+
+
+def portabile(o):
+    """Ha delle facce, oppure è un vuoto che mostra una raccolta."""
+    return o.type in FORME or o.type == "EMPTY" and o.instance_type == "COLLECTION"
 
 
 def opz():
@@ -1043,10 +1048,127 @@ def periodo(obs):
     sc, _ = vista()
     a, b = (sc.frame_preview_start, sc.frame_preview_end) if sc.use_preview_range else (sc.frame_start, sc.frame_end)
     fisica = any(o.rigid_body or any(m.type in {"CLOTH", "SOFT_BODY", "FLUID", "NODES", "WAVE", "OCEAN", "MESH_SEQUENCE_CACHE", "MESH_CACHE"} for m in o.modifiers) for x in obs for o in _legami(x))
-    f = max([_fine_azione(i) for x in obs for o in _legami(x) for i in [o, o.data, getattr(o.data, "shape_keys", None)] if i] + [_fine_azione(i) for x in obs for m in _nodi_animati(x) for i in [m, m.node_tree] + [n.node_tree for n in _in_uso(m.node_tree) if n.type == "GROUP" and n.node_tree]], default=0.0)
+    f = max([_fine_azione(i) for x in obs for o in _legami(x) for i in [o, o.data, getattr(o.data, "shape_keys", None)] if i] + [_fine_azione(i) for x in obs for m in _nodi_animati(x) for i in [m, m.node_tree] + [n.node_tree for n in _in_uso(m.node_tree) if n.type == "GROUP" and n.node_tree]] + [m.particle_system.settings.frame_end + m.particle_system.settings.lifetime for x in obs for m in x.modifiers if m.type == "PARTICLE_SYSTEM"], default=0.0)
     if f > a and not fisica and not sc.use_preview_range:
         b = min(b, math.ceil(f))
     return a, max(a, min(b, a + 3599))
+
+
+def _genera(ob):
+    """L'oggetto crea copie di altri: particelle, nodi geometrici, una raccolta, oppure figli sulle sue facce."""
+    return ob.instance_type != "NONE" or any(m.show_viewport and (m.type == "NODES" or m.type == "PARTICLE_SYSTEM" and m.particle_system.settings.render_type in {"OBJECT", "COLLECTION"}) for m in ob.modifiers)
+
+
+class Copie:
+    """Le copie che gli oggetti scelti generano, seguite fotogramma per fotogramma. Quelle ferme si fondono in un modello solo, quelle che si muovono diventano pezzi."""
+
+    def __init__(s, obs):
+        s.chi, s.padri = {o.name: {} for o in obs}, {o.name: {} for o in obs}
+        s.forme, s.finti, s.di = {}, [], {}
+
+    def guarda(s, dg, i):
+        if not s.chi:
+            return
+        import bmesh
+        for c in dg.object_instances:
+            t = s.chi.get(c.parent.original.name) if c.is_instance and c.parent else None
+            o = c.object
+            if t is None or o.type not in FORME or len(t) > 6000:
+                continue
+            me = o.data if o.type == "MESH" else o.to_mesh()
+            if me and len(me.polygons):
+                n = o.original.name if o.original else o.name
+                f = (n, me.name, len(me.vertices), len(me.polygons))
+                if f not in s.forme:
+                    b = bmesh.new()
+                    b.from_mesh(me)
+                    s.forme[f] = (b, [m.original if m else None for m in ([x.material for x in o.material_slots] or me.materials)], n)
+                t.setdefault((tuple(c.persistent_id), f), {})[i] = c.matrix_world.copy()
+                s.padri[c.parent.original.name][i] = c.parent.matrix_world.copy()
+            if o.type != "MESH":
+                o.to_mesh_clear()
+
+    def _finto(s, nome, me, base, di):
+        o = bpy.data.objects.new(nome, me)
+        s.finti.append(o)
+        s.di[o.name] = di
+        return o, {"nome": nome, "base": base, "m": [], "vis": [], "look": [], "forme": []}
+
+    def monta(s, n, k, avv, tetto=150):
+        """Oggetti provvisori, fuori dalla scena, con il loro movimento."""
+        import bmesh
+        fatti = {}
+
+        def rete_di(f):
+            if f not in fatti:
+                me = bpy.data.meshes.new(f[0])
+                s.forme[f][0].to_mesh(me)
+                for m in s.forme[f][1]:
+                    me.materials.append(m)
+                fatti[f] = me
+            return fatti[f]
+        for nome, t in s.chi.items():
+            P = s.padri[nome]
+            ferme, mosse = [], []
+            for (_, f), v in t.items():
+                r = [P[i].inverted_safe() @ m for i, m in v.items()]
+                if len(v) == n and all(max(abs(x[a][b] - r[0][a][b]) for a in range(3) for b in range(4)) < 1e-4 for x in r[1:]):
+                    ferme.append((f, r[0]))
+                else:
+                    mosse.append((f, v))
+            if ferme:
+                b, mats, facce = bmesh.new(), [], 0
+                for f, M in ferme:
+                    c = s.forme[f][0].copy()
+                    c.transform(M)
+                    if M.determinant() < 0:
+                        bmesh.ops.reverse_faces(c, faces=c.faces)
+                    dove = []
+                    for m in s.forme[f][1] or [None]:
+                        if m not in mats:
+                            mats.append(m)
+                        dove.append(mats.index(m))
+                    for x in c.faces:
+                        x.material_index = dove[min(x.material_index, len(dove) - 1)]
+                    q = bpy.data.meshes.new("fucina")
+                    c.to_mesh(q)
+                    c.free()
+                    b.from_mesh(q)
+                    bpy.data.meshes.remove(q)
+                    facce += len(s.forme[f][0].faces)
+                    if facce > 60000:
+                        avv.append(f"{nome}: troppe copie, ho tenuto le prime {facce} facce")
+                        break
+                me = bpy.data.meshes.new(f"{nome} · copie")
+                b.to_mesh(me)
+                b.free()
+                for m in mats:
+                    me.materials.append(m)
+                o, x = s._finto(f"{nome} · copie", me, P[min(P)], nome)
+                if n > 1 and any(max(abs(m[a][b] - x["base"][a][b]) for a in range(3) for b in range(4)) > 1e-5 for m in P.values()):
+                    x["m"], x["vis"] = [nel_mondo(P[i], k) for i in range(n)], [1] * n
+                yield o, x
+            if len(mosse) > tetto:
+                avv.append(f"{nome}: {len(mosse)} copie in movimento sono troppi pezzi per Roblox, ne porto {tetto}")
+                mosse = [mosse[int(i * len(mosse) / tetto)] for i in range(tetto)]
+            for j, (f, v) in enumerate(mosse):
+                o, x = s._finto(f"{s.forme[f][2]} {j + 1}", rete_di(f), v[min(v)], nome)
+                u = v[min(v)]
+                for i in range(n):
+                    u = v.get(i, u)
+                    x["m"].append(nel_mondo(u, k))
+                    x["vis"].append(1 if i in v else 0)
+                yield o, x
+
+    def butta(s):
+        reti = {o.data for o in s.finti}
+        for o in s.finti:
+            bpy.data.objects.remove(o, do_unlink=True)
+        for me in reti:
+            bpy.data.meshes.remove(me)
+        for b, _, _ in s.forme.values():
+            b.free()
+        s.finti, s.forme = [], {}
 
 
 def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=None, forno=None):
@@ -1064,19 +1186,23 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
         forno.lato = min(forno.lato, 256 if len(crudi) <= 80 else 128)
     colori = [o for o in obs if anima and dove == "effect" and o.name not in crudi and _nodi_animati(o)]
     figure = [o for o in obs if anima and o.name in crudi and _figura_mossa(o)]
-    molli = [o for o in obs if deforma and _deforma(o)]
+    molli = [o for o in obs if deforma and o.type in FORME and _deforma(o)]
+    copie = Copie([o for o in obs if _genera(o)])
+    fonti = [o for o in obs if o.name in copie.chi and anima and dove == "effect"]
+    obs = list(obs)
     if forno:
         forno.attesi = 2 * (len(crudi) - len(figure) + len(figure) * forno.quadri)
-    f0, f1 = periodo(mossi + colori + molli + figure) if mossi or colori or molli or figure else (ora[0], ora[0])
+    f0, f1 = periodo(mossi + colori + molli + figure + fonti) if mossi or colori or molli or figure or fonti else (ora[0], ora[0])
     n = f1 - f0 + 1
     serie = {o.name: {"m": [], "vis": [], "look": [], "forme": []} for o in set(mossi + colori + molli)}
     foto = sorted({round(i * (n - 1) / max(1, min(forme, n) - 1)) for i in range(min(forme, n))}) if n > 1 else []
     try:
         if n > 1:
             fs = set(foto)
-            for i in range(n if mossi or colori or molli else 0):
+            for i in range(n if mossi or colori or molli or fonti else 0):
                 sc.frame_set(f0 + i)
                 dg = bpy.context.evaluated_depsgraph_get()
+                copie.guarda(dg, i)
                 for o in mossi + [c for c in colori if c not in mossi]:
                     s = serie[o.name]
                     m = nel_mondo(o.evaluated_get(dg).matrix_world, k)
@@ -1091,6 +1217,16 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                             serie[o.name]["forme"].append(None if me is None or not len(me.polygons) else (np.array([len(me.vertices), len(me.loops)]), _coord(me), rete(me)))
             sc.frame_set(f0)
             dg = bpy.context.evaluated_depsgraph_get()
+        else:
+            copie.guarda(dg, 0)
+        for o, x in copie.monta(n, k, avv):
+            obs.append(o)
+            serie[o.name] = x
+            if forno and dove == "effect" and _da_cuocere(o):
+                crudi.add(o.name)
+                if anima and _figura_mossa(o):
+                    figure.append(o)
+
         def tempi(o, s):
             """Fotogrammi da cuocere: uno solo, o quelli del flipbook lungo il tempo in cui l'oggetto si vede."""
             if o not in figure or n < 2 or forno.quadri < 2:
@@ -1099,9 +1235,11 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
             return [f0 + v[0] + (v[-1] - v[0] + 1) * q / forno.quadri for q in range(forno.quadri)]
 
         def uno(o):
-            j = {"uid": o.name, "name": o.name}
             s = serie.get(o.name, {})
-            M = o.evaluated_get(dg).matrix_world.copy()
+            j = {"uid": o.name, "name": s.get("nome", o.name)}
+            if o.type not in FORME:
+                return None
+            M = s["base"] if "base" in s else o.evaluated_get(dg).matrix_world.copy()
             w = nel_mondo(M, k)
             mossa = bool(s.get("m")) and any(max(abs(a[r][c] - s["m"][0][r][c]) for r in range(3) for c in range(4)) > 1e-5 for a in s["m"][1:]) or 0 in s.get("vis", []) or bool(s.get("look"))
             cuoci = Matrix.Scale(k, 4)
@@ -1114,7 +1252,8 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
             chi = (o.data.name, o.type, tuple(tuple(round(x, 6) for x in r) for r in cuoci)) if o.type == "MESH" and not o.modifiers and dove == "effect" else None
             with Forma(o, dg) as me:
                 if me is None or not len(me.polygons):
-                    avv.append(f"{o.name}: non ha facce" + (" (se crea istanze, aggiungi il nodo Realize Instances)" if any(x.type == "NODES" for x in o.modifiers) else ""))
+                    if not copie.chi.get(o.name):
+                        avv.append(f"{o.name}: non ha facce")
                     return None
                 m, tinte, attr, a = aspetto(o, me)
                 fr = [f for f in s.get("forme", []) if f]
@@ -1194,7 +1333,7 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                 j["anim"] = {"m": b64(d, "<f4"), "vis": b64(vis, "<u4")}
                 if s["look"]:
                     j["anim"]["look"] = b64(s["look"], "<f4")
-            if collega:
+            if collega and "base" not in s:
                 l = st.legame(o)
                 if l:
                     j["id"] = l["id"]
@@ -1217,6 +1356,8 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
     finally:
         if n > 1:
             sc.frame_set(ora[0], subframe=ora[1])
+        st.copie = dict(copie.di)
+        copie.butta()
     return {"objects": out, "images": imgs, "fps": fps}
 
 
@@ -1936,7 +2077,7 @@ class Stato:
         s.sporchi, s.volo, s.rinvio = {}, set(), {}
         s.muto = 0
         s.nomi, s.visti, s.pesanti = {}, 0.0, set()
-        s.cotti, s.fissi = {}, set()
+        s.cotti, s.fissi, s.copie = {}, set(), {}
 
     # i legami stanno negli oggetti (restano nel file .blend) e, durante il lavoro, qui: così Ctrl+Z non li confonde
     def scansiona(s):
@@ -2073,6 +2214,15 @@ def esito(j, r, obs):
                 o["fucina_fermo"] = True
             elif "fucina_fermo" in o:
                 del o["fucina_fermo"]
+    nate = {}
+    for x in r["objects"]:
+        if x["uid"] in st.copie and x["layer"]:
+            nate.setdefault(st.copie[x["uid"]], []).append([*x["layer"], x["id"]])
+    for o in obs:
+        if o.name in nate:
+            o["fucina_copie"], o["fucina_copie_pr"] = json.dumps(nate[o.name]), r["pr"]
+        elif "fucina_copie" in o and j.get("into") == "effect":
+            del o["fucina_copie"]
     for k, v in r.get("images", {}).items():
         i = bpy.data.images.get(k)
         if k in st.cotti:
@@ -2099,6 +2249,8 @@ def spedisci(obs, dove):
     if not j["objects"]:
         raise Errore("; ".join(avv) or "non c'è niente da mandare")
     j["into"] = dove
+    # le copie mandate l'altra volta lasciano il posto a quelle di adesso
+    j["via"] = [x for o in obs if o.get("fucina_copie") and o.get("fucina_copie_pr") == st.pr for x in json.loads(o["fucina_copie"])] if dove == "effect" else []
     r = chiedi("/blender/push", j, attesa=180)
     esito(j, r, obs)
     n = len(r["objects"])
@@ -2395,8 +2547,8 @@ class Opzioni(bpy.types.PropertyGroup):
     deformazioni: bpy.props.BoolProperty(name="Con le deformazioni", default=True, description="Tessuti, fluidi, shape key, ossa e nodi che cambiano la forma diventano una sequenza di mesh")
     forme: bpy.props.IntProperty(name="Forme", default=16, min=2, max=60, description="Quante forme tenere di una deformazione: in Roblox ognuna è un MeshPart")
     cuoci: bpy.props.BoolProperty(name="Cuoci i materiali", default=True, description="Rumore, rampe, maschere e miscele di nodi diventano una texture. Quelli animati diventano un flipbook")
-    lato: bpy.props.EnumProperty(name="Texture", default="512", items=[("256", "256", ""), ("512", "512", ""), ("1024", "1024", "")], description="Lato della texture cotta")
-    quadri: bpy.props.EnumProperty(name="Fotogrammi", default="16", items=[("1", "Ferma", "Solo il primo fotogramma"), ("4", "4", "2 × 2, ognuno da 512"), ("16", "16", "4 × 4, ognuno da 256"), ("64", "64", "8 × 8, ognuno da 128")], description="Quanti fotogrammi ha il flipbook di un materiale animato")
+    lato: bpy.props.EnumProperty(name="Texture", default="512", items=[("256", "256 px", ""), ("512", "512 px", ""), ("1024", "1024 px", "")], description="Lato della texture cotta")
+    quadri: bpy.props.EnumProperty(name="Fotogrammi", default="16", items=[("1", "Ferma", "Solo il primo fotogramma"), ("4", "4 fotogrammi", "2 × 2, ognuno da 512 pixel"), ("16", "16 fotogrammi", "4 × 4, ognuno da 256 pixel"), ("64", "64 fotogrammi", "8 × 8, ognuno da 128 pixel")], description="Quanti fotogrammi ha il flipbook di un materiale animato")
     scala: bpy.props.FloatProperty(name="Stud per unità", default=1.0, min=0.001, max=1000.0, description="Quanti stud di Roblox vale un'unità di Blender")
     mesh: bpy.props.EnumProperty(name="Mesh", items=_voci("meshes"))
     effetto: bpy.props.EnumProperty(name="Effetto", items=_voci("effects"))
@@ -2547,8 +2699,8 @@ class FUCINA_PT_base(bpy.types.Panel):
         c.label(text=e.get("name", "") or "Collegato", icon="LINKED")
         if st.addon and st.addon != VERSIONE:
             _righe(l.column(align=True), "C'è una versione nuova del collegamento: da Fucina premi Installa in Blender e riavvia Blender", "FILE_REFRESH")
-        if st.testo:
-            _righe(l.column(align=True), st.testo, "ERROR" if st.guasto else "INFO")
+        # la riga c'è sempre: così i pulsanti sotto non si spostano quando arriva un messaggio
+        _righe(l.column(align=True), st.testo or "Pronto", "ERROR" if st.guasto else "INFO" if st.testo else "CHECKMARK")
 
 
 class _Figlio:
@@ -2564,7 +2716,7 @@ class FUCINA_PT_manda(_Figlio, bpy.types.Panel):
 
     def draw(self, ctx):
         l, c = self.layout, ctx.scene.fucina
-        n = len([o for o in ctx.selected_objects if o.type in FORME])
+        n = len([o for o in ctx.selected_objects if portabile(o)])
         k = l.column(align=True)
         k.enabled = n > 0
         k.scale_y = 1.3
@@ -2774,7 +2926,7 @@ def converti(f, uscita):
         if sua:
             _assegna(a, sua)
     legate = {o for o in vl.objects if any(m.type == "ARMATURE" and m.object in arm for m in o.modifiers) or o.parent in arm} if clip else set()
-    obs = [o for o in vl.objects if o.type in FORME and o.visible_get() and o not in legate and not o.hide_render]
+    obs = [o for o in vl.objects if portabile(o) and o.visible_get() and o not in legate and not o.hide_render]
     if len(obs) > 400:
         avv.append(f"{len(obs)} oggetti: ho preso i primi 400")
         obs = obs[:400]

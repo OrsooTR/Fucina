@@ -2,6 +2,14 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.4.0 - 2026-12-25
+
+- **Materiali di Blender**: rumore, rampe, maschere e miscele di nodi arrivano come texture, con trasparenza e luce. Quelli animati diventano un flipbook con gli stessi tempi. Basta mandare gli oggetti, o importare il file .blend.
+- **Particelle, nodi geometrici e raccolte** di Blender diventano pezzi dell'effetto, con il loro movimento.
+- Più immagini sullo stesso oggetto finiscono in una texture sola.
+- Sul bordo di anelli, onde e strisce non compare più una riga sottile, e i flipbook sulle mesh non mostrano più pezzi del fotogramma accanto.
+- Sulle superfici Energia la texture scorre anche in Roblox, non solo nell'anteprima.
+
 ## 0.3.1 - 2026-12-25
 
 - Da Blender passano anche gli oggetti con immagini incorporate nel file: prima l'invio si fermava con un errore.

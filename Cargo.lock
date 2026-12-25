@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "fucina"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "fucina-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "fucina_core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam",

@@ -57,6 +57,8 @@ Ogni operazione resta regolabile nel riquadro in alto a destra finché non ne fa
 
 - **Mesh**: le due copie restano allineate. Modifichi da una parte e l'altra segue, anche a metà di un'estrusione in Blender. Un oggetto con modificatori arriva già calcolato, ma allora comanda Blender.
 - **Oggetti di Blender nell'effetto**: *Manda › Nell'effetto* li mette al loro posto con movimento, comparsa, colori e luce. Tessuti, fluidi, shape key e nodi diventano una sequenza di forme.
+- **Materiali**: quelli fatti con i nodi (rumore, rampe di colore, maschere, miscele) si cuociono in una texture con la loro trasparenza e la loro luce. Se si muovono diventano un flipbook con gli stessi tempi. Lato e fotogrammi si scelgono in *Manda*. Ciò che dipende dallo sguardo o dalle luci (Fresnel, ombre toon) resta fermo.
+- **Copie**: particelle, nodi geometrici e raccolte. Quelle ferme si fondono in un modello solo, quelle in movimento diventano un pezzo ciascuna, fino a 150 per oggetto.
 - **Animazioni**: *Prendi personaggio e animazione* crea il rig di Roblox con ossa e chiavi. *Manda l'animazione* accetta anche armature tue, di Mixamo o di Rigify, e le adatta a R15.
 - **Effetti**: arrivano in Blender i pezzi 3D in movimento, con le texture. Particelle, nastri e luci restano in Fucina.
 

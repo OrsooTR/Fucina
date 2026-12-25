@@ -104,6 +104,15 @@ K.emitter = {
 	end,
 	stop = function(_, _, s) s.e.Enabled = false end,
 }
+local FERME = setmetatable({}, { __mode = "k" })
+local function ferma(l, i, a)
+	if V2(l, "uv_scroll", 0)[a] ~= 0 then return false end
+	for k, v in { uv_offset = 0, uv_scale = 1 } do
+		local c = l.c[k]
+		if c then for _, q in c do if q[i] ~= v then return false end end elseif V2(l, k, 0)[a] ~= v then return false end
+	end
+	return true
+end
 -- posizione della texture sulla mesh: scorrimento, ripetizioni e riquadro del flipbook (senza il bordo, dove il filtro prenderebbe il fotogramma accanto)
 local function stendi(l, q, lt, im)
 	local uo, us = V2(l, "uv_offset", lt) + V2(l, "uv_scroll", 0) * lt, V2(l, "uv_scale", lt)
@@ -112,6 +121,13 @@ local function stendi(l, q, lt, im)
 		local x = if fps > 0 then lt * fps else lt / l.dur * nf
 		x = floor(if im.loop and fps > 0 then x % nf else math.min(x, nf - 1))
 		us = Vector2.new(1 / im.cols - 2 * b, 1 / im.rows - 2 * b) uo = Vector2.new(x % im.cols / im.cols + b, x // im.cols / im.rows + b)
+	elseif im then
+		-- dove la texture sta ferma e intera resta un soffio dentro il bordo: altrimenti il filtro prende il lato opposto e si vede una riga
+		local f = FERME[l]
+		if not f then f = { ferma(l, 2, "X"), ferma(l, 3, "Y") } FERME[l] = f end
+		local b = math.min(3 / math.max(im.size or 512, 1), 0.006)
+		local d = Vector2.new(if f[1] then b else 0, if f[2] then b else 0)
+		uo += d us -= d * 2
 	end
 	if q.uo ~= uo or q.us ~= us then q.uo, q.us = uo, us q.tex.UVOffset = uo q.tex.UVScale = us end
 end
