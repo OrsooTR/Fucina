@@ -1277,6 +1277,16 @@ def leggi_clip(ob, nome=None, rig="auto"):
 
 
 # ---------------------------------------------------------------- effetti
+def _lettore(modulo):
+    """Accende per questa volta un lettore di file che nelle preferenze è spento."""
+    import addon_utils
+    try:
+        if not addon_utils.check(modulo)[1]:
+            addon_utils.enable(modulo)
+    except Exception:
+        pass
+
+
 def prendi_effetto(ident, nome):
     """L'effetto con i suoi pezzi in movimento, in una raccolta tutta sua. Riprenderlo sostituisce quella vecchia."""
     sc, _ = vista()
@@ -1287,6 +1297,7 @@ def prendi_effetto(ident, nome):
         x.write(b)
     prima = set(bpy.data.objects)
     era = (sc.frame_start, sc.frame_end, sc.frame_current)
+    _lettore("io_scene_gltf2")
     try:
         bpy.ops.import_scene.gltf(filepath=f)
     finally:
@@ -2126,17 +2137,13 @@ def _apri(f):
                 bpy.ops.wm.read_factory_settings(use_empty=True)
         raise guasto or Errore(f"questa versione di Blender non apre i file {e}")
     if e == ".fbx":
-        import addon_utils
-        try:
-            addon_utils.enable("io_scene_fbx")
-        except Exception:
-            pass
+        _lettore("io_scene_fbx")
         op("import_scene.fbx", "wm.fbx_import")
     elif e in {".glb", ".gltf"}:
+        _lettore("io_scene_gltf2")
         op("import_scene.gltf")
     elif e == ".bvh":
-        import addon_utils
-        addon_utils.enable("io_anim_bvh")
+        _lettore("io_anim_bvh")
         op("import_anim.bvh", update_scene_fps=True, update_scene_duration=True)
     else:
         op({".stl": "wm.stl_import", ".ply": "wm.ply_import", ".obj": "wm.obj_import", ".dae": "wm.collada_import", ".abc": "wm.alembic_import", ".x3d": "import_scene.x3d", ".wrl": "import_scene.x3d"}.get(e, "wm.usd_import"))
