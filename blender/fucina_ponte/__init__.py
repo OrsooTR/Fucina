@@ -2138,7 +2138,8 @@ def principale(v):
             converti(v[1], v[2])
             print("FUCINA:OK")
         elif v[:1] in (["--installa"], ["--avvia"]):
-            print("FUCINA:OK " + installa())
+            installa()
+            print("FUCINA:OK")
     except Exception as e:
         if not isinstance(e, Errore):
             traceback.print_exc()
