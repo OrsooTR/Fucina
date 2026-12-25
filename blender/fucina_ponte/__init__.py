@@ -1,8 +1,8 @@
 # Fucina <-> Blender: modelli, materiali, movimento, personaggi e interi effetti passano da un programma all'altro.
 # Lo stesso file è l'add-on, il suo installatore (-- --installa) e il convertitore senza finestra (-- --converti file uscita.json).
 # SPDX-License-Identifier: GPL-3.0-or-later
-bl_info = {"name": "Fucina", "author": "Fucina", "version": (1, 0, 0), "blender": (4, 2, 0), "location": "Vista 3D > barra laterale (N) > Fucina", "description": "Collegamento dal vivo con Fucina, l'app per VFX e animazioni Roblox", "category": "Import-Export"}
-VERSIONE = "1.0.0"
+bl_info = {"name": "Fucina", "author": "Fucina", "version": (1, 0, 1), "blender": (4, 2, 0), "location": "Vista 3D > barra laterale (N) > Fucina", "description": "Collegamento dal vivo con Fucina, l'app per VFX e animazioni Roblox", "category": "Import-Export"}
+VERSIONE = "1.0.1"
 
 import base64, contextlib, hashlib, http.client, json, math, os, queue, struct, sys, tempfile, threading, time, traceback, uuid, zlib
 from urllib.parse import quote
@@ -101,11 +101,11 @@ def immagine(img, massimo=1024):
     if w < 1 or h < 1:
         return None
     if max(w, h) <= massimo and not img.is_dirty:
-        for p in [p.data for p in getattr(img, "packed_files", [])] or ([img.packed_file.data] if img.packed_file else []):
-            if bytes(p[:8]) == b"\x89PNG\r\n\x1a\n":
-                return bytes(p)
+        dentro = [q for q in [getattr(p, "packed_file", None) for p in getattr(img, "packed_files", [])] + [img.packed_file] if q]
+        if dentro and bytes(dentro[0].data[:8]) == b"\x89PNG\r\n\x1a\n":
+            return bytes(dentro[0].data)
         f = bpy.path.abspath(img.filepath, library=img.library)
-        if img.source == "FILE" and f.lower().endswith(".png") and os.path.isfile(f):
+        if not dentro and img.source == "FILE" and f.lower().endswith(".png") and os.path.isfile(f):
             with open(f, "rb") as x:
                 b = x.read()
             if b[:8] == b"\x89PNG\r\n\x1a\n":
@@ -175,6 +175,27 @@ def _costante(ing, giri=0):
     return ing.default_value
 
 
+def _tinta(ing):
+    """Il colore che moltiplica un'immagine lungo la strada: un nodo Mix in Multiply, come lo creano GLB e mille materiali."""
+    c = [1.0, 1.0, 1.0]
+    for _ in range(12):
+        if ing is None or not ing.is_linked:
+            break
+        n = ing.links[0].from_node
+        if n.type == "TEX_IMAGE":
+            break
+        if n.type in {"MIX", "MIX_RGB"}:
+            col = [i for i in n.inputs if i.type == "RGBA" and i.enabled]
+            fermi, vivi = [i for i in col if not i.is_linked], [i for i in col if i.is_linked]
+            if n.blend_type == "MULTIPLY" and fermi and vivi:
+                f = 1.0 if n.inputs[0].is_linked else float(n.inputs[0].default_value)
+                c = [a * (1 + (b - 1) * f) for a, b in zip(c, fermi[0].default_value)]
+            ing = vivi[0] if vivi else None
+        else:
+            ing = next((i for i in n.inputs if i.is_linked), None)
+    return c
+
+
 def materiale(mat):
     """Come si presenta un materiale: tinta, immagine, luce propria, trasparenza."""
     o = {"color": [1.0, 1.0, 1.0], "alpha": 1.0, "glow": 0.0, "image": None, "cut": False, "glass": False, "one_sided": False, "vertex": False}
@@ -235,6 +256,7 @@ def materiale(mat):
         im = _monte(base, {"TEX_IMAGE"})
         if im and im.image:
             o["image"] = im.image
+            o["color"] = srgb(_tinta(base))
         c = _costante(base)
         if c is not None and not (im and im.image):
             o["color"] = srgb(c)
@@ -528,7 +550,7 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
     avv = avvisa if avvisa is not None else []
     fps = sc.render.fps / sc.render.fps_base
     dg = bpy.context.evaluated_depsgraph_get()
-    imgs, out, prima = {}, [], {}
+    imgs, rotte, out, prima = {}, set(), [], {}
     ora = (sc.frame_current, sc.frame_subframe)
     mossi = [o for o in obs if anima and dove == "effect" and (_muove(o) or _animato(o))]
     colori = [o for o in obs if anima and dove == "effect" and _nodi_animati(o)]
@@ -557,7 +579,7 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                             serie[o.name]["forme"].append(None if me is None or not len(me.polygons) else (np.array([len(me.vertices), len(me.loops)]), _coord(me), rete(me)))
             sc.frame_set(f0)
             dg = bpy.context.evaluated_depsgraph_get()
-        for o in obs:
+        def uno(o):
             j = {"uid": o.name, "name": o.name}
             s = serie.get(o.name, {})
             M = o.evaluated_get(dg).matrix_world.copy()
@@ -574,15 +596,13 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
             with Forma(o, dg) as me:
                 if me is None or not len(me.polygons):
                     avv.append(f"{o.name}: non ha facce" + (" (se crea istanze, aggiungi il nodo Realize Instances)" if any(x.type == "NODES" for x in o.modifiers) else ""))
-                    continue
+                    return None
                 m, tinte, attr, a = aspetto(o, me)
-                avv += a
+                avv.extend(a)
                 if chi and chi in prima and o.name not in molli:
                     j["same"] = prima[chi]
                 else:
                     j["mesh"] = rete(me, cuoci, tinte, attr)
-                    if chi:
-                        prima[chi] = len(out)
                 if len([1 for f in s.get("forme", []) if f]) > 1:
                     fr = [f for f in s["forme"] if f]
                     if not any(np.any(f[0] != fr[0][0]) for f in fr) and all(f[1].shape == fr[0][1].shape for f in fr):
@@ -595,11 +615,15 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                         j["seq"] = {"frames": [_scala_rete(f[2], cuoci) for f in fr], "time": (n - 1) / fps}
             if m["image"]:
                 im = m["image"]
-                if im.name not in imgs:
-                    b = immagine(im)
+                if im.name not in imgs and im.name not in rotte:
+                    try:
+                        b = immagine(im)
+                    except (RuntimeError, ValueError, OSError):
+                        b = None
                     if b:
                         imgs[im.name] = {"name": os.path.splitext(im.name)[0], "png": base64.b64encode(b).decode(), "id": im.get("fucina_id", "") if im.get("fucina_pr", "") == st.pr else ""}
                     else:
+                        rotte.add(im.name)
                         avv.append(f"l'immagine {im.name} non è leggibile")
                 m["image"] = im.name if im.name in imgs else None
             j["mat"] = {q: m[q] for q in ("color", "alpha", "glow", "image", "cut", "glass", "one_sided")}
@@ -629,7 +653,20 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                     j["id"] = l["id"]
                     if dove == "effect" and l.get("layer"):
                         j["layer"] = l["layer"]
-            out.append(j)
+            if chi and "mesh" in j:
+                prima[chi] = len(out)
+            return j
+
+        for o in obs:
+            try:
+                j = uno(o)
+            except Exception as e:
+                if not isinstance(e, Errore):
+                    traceback.print_exc()
+                avv.append(f"{o.name}: {perche(e)}")
+                continue
+            if j:
+                out.append(j)
     finally:
         if n > 1:
             sc.frame_set(ora[0], subframe=ora[1])

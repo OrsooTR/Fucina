@@ -2,6 +2,12 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.3.1 - 2026-12-25
+
+- Da Blender passano anche gli oggetti con immagini incorporate nel file: prima l'invio si fermava con un errore.
+- Le texture moltiplicate per un colore tengono la loro tinta.
+- Se un oggetto non si può leggere, gli altri partono lo stesso e Fucina dice quale e perché.
+
 ## 0.3.0 - 2026-12-25
 
 - **Modellazione 3D** dentro Fucina: vertici, spigoli e facce con estrusione, rientro, smusso, tagli, scultura, pittura, operazioni tra solidi e texture stesa sul modello. Si lavora anche nella scena, con l'effetto attorno.
