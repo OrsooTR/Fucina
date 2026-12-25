@@ -1103,6 +1103,37 @@ def anima(ob, j, tutte=False):
     return c
 
 
+def _canali_di(az):
+    """Tutte le curve di un'azione, con o senza livelli."""
+    if hasattr(az, "layers"):
+        v = [c for l in az.layers for t in l.strips for cb in getattr(t, "channelbags", []) for c in cb.fcurves]
+        if v or not hasattr(az, "fcurves"):
+            return v
+    return list(az.fcurves)
+
+
+def _assegna(ob, az):
+    ad = ob.animation_data_create()
+    ad.action = az
+    if hasattr(ad, "action_slot") and ad.action_slot is None and len(getattr(az, "slots", [])):
+        ad.action_slot = az.slots[0]
+
+
+def _azioni_per(ob):
+    """Le azioni fatte per questa armatura: quella attiva per prima, poi le altre che muovono le sue ossa."""
+    nomi = {b.name for b in ob.data.bones}
+    v = [ob.animation_data.action] if ob.animation_data and ob.animation_data.action else []
+    for az in bpy.data.actions:
+        if az in v:
+            continue
+        b = {c.data_path.split('"')[1] for c in _canali_di(az) if c.data_path.startswith('pose.bones["')}
+        if b and len(b & nomi) * 2 > len(b):
+            v.append(az)
+    # un'azione che non tocca nessun osso non è una clip, se ce ne sono altre
+    vere = [a for a in v if any(c.data_path.startswith("pose.bones[") for c in _canali_di(a))]
+    return vere or v
+
+
 def ossa_di(ob):
     """Le ossa a riposo, nel mondo e negli assi di Fucina."""
     k = misura()
@@ -1936,8 +1967,6 @@ def _apri(f):
         bpy.ops.wm.open_mainfile(filepath=f, load_ui=False)
         return
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    if not hasattr(bpy.types.Scene, "fucina"):
-        pass
 
     def op(*nomi, **k):
         for n in nomi:
@@ -1962,7 +1991,7 @@ def _apri(f):
     elif e == ".bvh":
         import addon_utils
         addon_utils.enable("io_anim_bvh")
-        op("import_anim.bvh")
+        op("import_anim.bvh", update_scene_fps=True, update_scene_duration=True)
     else:
         op({".stl": "wm.stl_import", ".ply": "wm.ply_import", ".obj": "wm.obj_import", ".dae": "wm.collada_import", ".abc": "wm.alembic_import", ".x3d": "import_scene.x3d", ".wrl": "import_scene.x3d"}.get(e, "wm.usd_import"))
 
@@ -1978,13 +2007,20 @@ def converti(f, uscita):
     clip = []
     titolo = os.path.splitext(os.path.basename(f))[0]
     for a in arm[:8]:
-        try:
-            k = leggi_clip(a)
-            if k["name"].split("|")[-1].lower() in {"mixamo.com", "layer0", "baselayer", "action", "armature|mixamo.com|layer0"} or "mixamo" in k["name"].lower():
-                k["name"] = titolo
+        sua = a.animation_data.action
+        for az in _azioni_per(a)[:24] or [None]:
+            if az is not None and az != a.animation_data.action:
+                _assegna(a, az)
+            try:
+                k = leggi_clip(a)
+            except Errore as e:
+                avv.append(str(e))
+                continue
+            n = k["name"].split("|")[-1].strip()
+            k["name"] = titolo if n.lower() in {"mixamo.com", "layer0", "baselayer", "action", ""} or "mixamo" in n.lower() else n
             clip.append(k)
-        except Errore as e:
-            avv.append(str(e))
+        if sua:
+            _assegna(a, sua)
     legate = {o for o in vl.objects if any(m.type == "ARMATURE" and m.object in arm for m in o.modifiers) or o.parent in arm} if clip else set()
     obs = [o for o in vl.objects if o.type in FORME and o.visible_get() and o not in legate and not o.hide_render]
     if len(obs) > 400:
@@ -1999,10 +2035,11 @@ def converti(f, uscita):
 
 
 def principale(v):
+    """Uso senza finestra. Finito il lavoro si esce di netto: chiudere Blender con calma a volte lo lascia appeso."""
+    codice = 0
     try:
         if v[:1] == ["--converti"]:
-            for c in CLASSI[:1]:
-                bpy.utils.register_class(c)
+            bpy.utils.register_class(Opzioni)
             bpy.types.Scene.fucina = bpy.props.PointerProperty(type=Opzioni)
             converti(v[1], v[2])
             print("FUCINA:OK")
@@ -2012,9 +2049,11 @@ def principale(v):
         if not isinstance(e, Errore):
             traceback.print_exc()
         print(f"{e or type(e).__name__}", file=sys.stderr)
-        sys.stderr.flush()
-        if v[:1] != ["--avvia"]:
-            sys.exit(3)
+        codice = 3
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if bpy.app.background and v[:1] != ["--avvia"]:
+        os._exit(codice)
 
 
 if __name__ == "__main__" and "--" in sys.argv:
