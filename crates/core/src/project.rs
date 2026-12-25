@@ -34,6 +34,8 @@ impl Graph {
     pub fn remove(&mut self, id: u32) { if Some(id) == self.out_id() { return; } self.nodes.retain(|n| n.id != id); self.links.retain(|l| l.from != id && l.to != id); }
     pub fn size(&self) -> u32 { self.out.s("size").parse().unwrap_or(512) }
     /// (colonne, righe) del flipbook
+    /// Pixel di bordo attorno a ogni fotogramma del flipbook: (in tutto, quelli che ripetono il disegno). Il resto è trasparente.
+    pub fn bordo(&self) -> (u32, u32) { let (c, r) = self.grid(); if c * r < 2 { return (0, 0); } let l = self.size() / c; let e = (self.out.f("extend", 0.0).max(0.0) as u32).min(l / 4); (((l as f32 * self.out.f("padding", 0.0) / 100.0).round() as u32).max(e), e) }
     pub fn grid(&self) -> (u32, u32) { match self.out.s("flipbook") { "2x2" => (2, 2), "4x4" => (4, 4), "8x8" => (8, 8), "5x5" => (5, 5), "6x6" => (6, 6), _ => (1, 1) } }
     pub fn frames(&self) -> u32 { let g = self.grid(); g.0 * g.1 }
     /// Fase 0..1 del fotogramma i

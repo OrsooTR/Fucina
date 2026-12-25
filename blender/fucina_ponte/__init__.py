@@ -268,6 +268,492 @@ def materiale(mat):
     return o
 
 
+# ---------------------------------------------------------------- materiali che diventano texture
+# Roblox non conosce i nodi: rumore, rampe, maschere e miscele si cuociono in un'immagine, e se si muovono in un flipbook.
+_GUARDA = {"FRESNEL", "LAYER_WEIGHT"}
+_POSTO = {"NEW_GEOMETRY", "OBJECT_INFO", "PARTICLE_INFO", "HAIR_INFO", "CURVES_INFO", "POINT_INFO", "ATTRIBUTE", "VERTEX_COLOR", "TANGENT", "AMBIENT_OCCLUSION", "BEVEL", "WIREFRAME", "CAMERA", "VOLUME_INFO", "SCRIPT"}
+
+
+def _uscita(nt):
+    u = [n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"]
+    return next((n for n in u if n.is_active_output), u[0] if u else None)
+
+
+def _fonte(ing):
+    """Da quale nodo arriva davvero un ingresso, saltando i nodi di passaggio."""
+    for _ in range(40):
+        if not ing.is_linked:
+            break
+        l = ing.links[0]
+        if l.from_node.type != "REROUTE":
+            return l.from_node, l.from_socket
+        ing = l.from_node.inputs[0]
+    return None, None
+
+
+def _in_uso(nt):
+    """I nodi che contano: quelli che arrivano alla superficie, anche dentro i gruppi."""
+    u = _uscita(nt)
+    fatti, coda = {}, [l.from_node for l in u.inputs["Surface"].links] if u else []
+    while coda:
+        n = coda.pop()
+        if n.as_pointer() in fatti:
+            continue
+        fatti[n.as_pointer()] = n
+        coda += [l.from_node for i in n.inputs for l in i.links]
+        if n.type == "GROUP" and n.node_tree:
+            coda += [x for x in n.node_tree.nodes if x.type == "GROUP_OUTPUT"]
+    return list(fatti.values())
+
+
+def _luccica(p):
+    """Un Principled che emette luce."""
+    c, f = p.inputs.get("Emission Color"), p.inputs.get("Emission Strength")
+    return bool(c and f and (f.is_linked or f.default_value > 0.01) and (c.is_linked or max(list(c.default_value)[:3]) > 0.01))
+
+
+def _liscio(ing, im):
+    """Un colore, un'immagine stesa sulle UV o le due cose moltiplicate: si traduce senza cuocere niente."""
+    n, s = _fonte(ing)
+    if n is None or n.type in {"RGB", "VALUE", "BLACKBODY", "VERTEX_COLOR", "ATTRIBUTE"}:
+        return True
+    if n.type == "TEX_IMAGE":
+        v, u = _fonte(n.inputs["Vector"])
+        if not n.image or n.image.source not in {"FILE", "GENERATED"} or n.projection != "FLAT" or v is not None and not (v.type == "TEX_COORD" and u.name == "UV" or v.type == "UVMAP" and not v.uv_map):
+            return False
+        im.append(n.image)
+        return True
+    if n.type in {"MIX", "MIX_RGB"} and n.blend_type == "MULTIPLY" and not n.inputs[0].is_linked:
+        c = [i for i in n.inputs if i.type == "RGBA" and i.enabled]
+        return sum(i.is_linked for i in c) == 1 and all(_liscio(i, im) for i in c)
+    return False
+
+
+def _velo(ing, im):
+    """La trasparenza è un numero, o l'alfa dell'immagine che dà già il colore."""
+    n, s = _fonte(ing)
+    if n is None or n.type == "VALUE":
+        return True
+    if n.type == "MATH" and n.operation == "MULTIPLY":
+        return all(_velo(i, im) for i in n.inputs[:2])
+    return n.type == "TEX_IMAGE" and s.name == "Alpha" and n.image in im
+
+
+def semplice(mat):
+    """Vero se `materiale()` racconta tutto quello che c'è da vedere."""
+    nt = mat.node_tree if mat else None
+    u = _uscita(nt) if nt else None
+    f = _fonte(u.inputs["Surface"])[0] if u else None
+    if f is None:
+        return True
+    im = []
+
+    def foglia(n):
+        if n.type == "BSDF_PRINCIPLED":
+            base = n.inputs["Base Color"]
+            if _luccica(n):
+                ec, es = n.inputs["Emission Color"], n.inputs["Emission Strength"]
+                if not _liscio(ec, im) or es.is_linked and _fonte(es)[0].type != "VALUE":
+                    return False
+                if (ec.is_linked and im) and (base.is_linked or max(list(base.default_value)[:3]) > 0.02):
+                    b = []
+                    if not base.is_linked or not _liscio(base, b) or set(b) != set(im):
+                        return False
+            elif not _liscio(base, im):
+                return False
+            return _velo(n.inputs["Alpha"], im)
+        if n.type == "EMISSION":
+            return _liscio(n.inputs["Color"], im) and (not n.inputs["Strength"].is_linked or _fonte(n.inputs["Strength"])[0].type == "VALUE")
+        if n.type.startswith("BSDF_") and n.type != "BSDF_TRANSPARENT":
+            c = next((i for i in n.inputs if i.type == "RGBA"), None)
+            return c is None or _liscio(c, im)
+        return False
+    if f.type == "MIX_SHADER":
+        a, b = (_fonte(i)[0] for i in f.inputs[1:3])
+        if a and b and "BSDF_TRANSPARENT" in {a.type, b.type}:
+            v = b if a.type == "BSDF_TRANSPARENT" else a
+            return v.type != "BSDF_TRANSPARENT" and foglia(v) and (not f.inputs[0].is_linked or v is b and _velo(f.inputs[0], im))
+        return False
+    return foglia(f) and len({i.name for i in im}) < 2
+
+
+def _solo_uv(mat):
+    """Il materiale dipende soltanto dalle UV: una sola texture va bene per tutti gli oggetti che lo usano."""
+    for n in _in_uso(mat.node_tree):
+        if n.type in _POSTO or n.type == "UVMAP" and n.uv_map:
+            return False
+        if n.type == "TEX_COORD" and any(o.is_linked and o.name != "UV" for o in n.outputs):
+            return False
+        if n.type.startswith("TEX_") and n.type not in {"TEX_COORD", "TEX_IMAGE"} and "Vector" in n.inputs and not n.inputs["Vector"].is_linked:
+            return False
+        if n.type == "TEX_IMAGE" and n.projection != "FLAT":
+            return False
+    return True
+
+
+def _porta(nt, da, a):
+    """Lo stesso valore, o lo stesso collegamento, su un altro ingresso."""
+    if da.is_output:
+        nt.links.new(da, a)
+    elif da.is_linked:
+        nt.links.new(da.links[0].from_socket, a)
+    elif hasattr(da.default_value, "__len__") == hasattr(a.default_value, "__len__"):
+        a.default_value = da.default_value
+    else:
+        a.default_value = sum(list(da.default_value)[:3]) / 3 if hasattr(da.default_value, "__len__") else (*[da.default_value] * 3, 1.0)
+
+
+def _conto(nt, op, *v):
+    """Un nodo Math tra ingressi, uscite o numeri."""
+    m = nt.nodes.new("ShaderNodeMath")
+    m.operation = op
+    for i, x in enumerate(v):
+        if isinstance(x, (int, float)):
+            m.inputs[i].default_value = x
+        else:
+            _porta(nt, x, m.inputs[i])
+    return m.outputs[0]
+
+
+def _piatto(nt, vuoto, copie, note, giri=0):
+    """Ogni shader diventa una luce piatta: del suo colore, oppure (`vuoto`) di quanto lascia vedere dietro. Miscele e gruppi restano al loro posto."""
+    nodi, L = nt.nodes, nt.links
+
+    def luce(colore, forza):
+        e = nodi.new("ShaderNodeEmission")
+        if colore is None:
+            e.inputs[0].default_value = (1, 1, 1, 1)
+        else:
+            _porta(nt, colore, e.inputs[0])
+        if isinstance(forza, (int, float)):
+            e.inputs[1].default_value = forza
+        else:
+            _porta(nt, forza, e.inputs[1])
+        return e.outputs[0]
+
+    def cambia(n, tipo, con):
+        for o in n.outputs:
+            if tipo is None or o.type == tipo:
+                for l in list(o.links):
+                    L.new(con, l.to_socket)
+    for n in list(nodi):
+        if n.type == "GROUP" and n.node_tree and giri < 6:
+            n.node_tree = n.node_tree.copy()
+            copie.append(n.node_tree)
+            _piatto(n.node_tree, vuoto, copie, note, giri + 1)
+        elif n.type in _GUARDA and any(o.is_linked for o in n.outputs):
+            v = nodi.new("ShaderNodeValue")
+            v.outputs[0].default_value = 0.5
+            cambia(n, None, v.outputs[0])
+            note.add("vista")
+        elif n.type == "SHADERTORGB":
+            v = nodi.new("ShaderNodeValue")
+            v.outputs[0].default_value = 0.85
+            cambia(n, None, v.outputs[0])
+            note.add("ombre")
+        elif n.type == "ADD_SHADER":
+            note.add("somma")
+        elif n.type in {"MIX_SHADER", "GROUP_INPUT", "REROUTE"} or not any(o.type == "SHADER" and o.is_linked for o in n.outputs):
+            continue
+        elif n.type == "BSDF_PRINCIPLED":
+            al, base = n.inputs["Alpha"], n.inputs["Base Color"]
+            pieno = not al.is_linked and al.default_value > 0.999
+            if not pieno:
+                note.add("vuoto")
+            if vuoto:
+                cambia(n, "SHADER", luce(None, 0.0 if pieno else _conto(nt, "SUBTRACT", 1.0, al)))
+                continue
+            if not _luccica(n):
+                cambia(n, "SHADER", luce(base, 1.0 if pieno else al))
+                continue
+            note.add("luce")
+            ec, es = n.inputs["Emission Color"], n.inputs["Emission Strength"]
+            e = luce(ec, es if pieno else _conto(nt, "MULTIPLY", es, al))
+            if (ec.is_linked or es.is_linked) and (base.is_linked or max(list(base.default_value)[:3]) > 0.02):
+                # roccia con le crepe accese: le parti spente restano visibili, in penombra
+                s = nodi.new("ShaderNodeAddShader")
+                L.new(e, s.inputs[0])
+                L.new(luce(base, 0.45 if pieno else _conto(nt, "MULTIPLY", al, 0.45)), s.inputs[1])
+                e = s.outputs[0]
+            cambia(n, "SHADER", e)
+        elif n.type == "EMISSION":
+            note.add("luce")
+            if vuoto:
+                cambia(n, "SHADER", luce(None, 0.0))
+        elif n.type == "BSDF_TRANSPARENT":
+            note.add("vuoto")
+            cambia(n, "SHADER", luce(None, 1.0 if vuoto else 0.0))
+        else:
+            c = next((i for i in n.inputs if i.type == "RGBA"), None)
+            cambia(n, "SHADER", luce(c, 0.0 if vuoto else 1.0))
+
+
+def _uv_buone(me):
+    """Le UV stanno tra 0 e 1 e ogni faccia ha il suo posto: ci si può cuocere sopra."""
+    if not me.uv_layers.active or not len(me.polygons):
+        return False
+    u = np.empty(len(me.loops) * 2, np.float32)
+    me.uv_layers.active.uv.foreach_get("vector", u)
+    u = u.reshape(-1, 2)
+    if u.min() < -0.002 or u.max() > 1.002:
+        return False
+    me.calc_loop_triangles()
+    n = len(me.loop_triangles)
+    q, w = np.empty(n * 3, np.int32), np.empty(n * 3, np.int32)
+    me.loop_triangles.foreach_get("loops", q)
+    me.loop_triangles.foreach_get("vertices", w)
+    a, v = u[q].reshape(n, 3, 2), _coord(me)[w].reshape(n, 3, 3)
+    d1, d2 = a[:, 1] - a[:, 0], a[:, 2] - a[:, 0]
+    s = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) / 2
+    if not 1e-4 < s.sum() < 1.04:
+        return False
+    # punti a caso: se nello stesso quadretto cadono punti lontani tra loro, le UV sono sovrapposte
+    r = np.random.default_rng(7)
+    t = r.choice(n, 24000, p=s / s.sum())
+    b = r.random((24000, 2))
+    b = np.where(b.sum(1, keepdims=True) > 1, 1 - b, b)
+    b = np.concatenate((1 - b.sum(1, keepdims=True), b), 1)
+    p, x = (a[t] * b[..., None]).sum(1), (v[t] * b[..., None]).sum(1)
+    c = np.floor(np.clip(p, 0, 0.9999) * 400).astype(np.int64)
+    c = c[:, 0] * 400 + c[:, 1]
+    o = np.argsort(c)
+    pari = c[o][1:] == c[o][:-1]
+    lungo = float(np.linalg.norm(np.ptp(v.reshape(-1, 3), 0))) or 1.0
+    via = np.linalg.norm(x[o][1:] - x[o][:-1], axis=1) > lungo * 0.05
+    return not pari.any() or float((pari & via).sum()) / float(pari.sum()) < 0.03
+
+
+class Forno:
+    """Cuoce i materiali in una scena a parte, con dentro solo l'oggetto che serve: la scena dell'utente non cambia."""
+
+    def __init__(s, lato=512, quadri=16):
+        s.lato, s.quadri, s.fatti, s.guasto, s.sc = lato, quadri, {}, "", None
+        s.vecchia, _ = vista()
+        s.passi, s.attesi = 0, 0
+
+    def avanza(s):
+        """Il cursore di Blender mostra a che punto siamo."""
+        w = bpy.context.window_manager
+        if not s.passi:
+            w.progress_begin(0, 100)
+        s.passi += 1
+        w.progress_update(min(99, 100 * s.passi / max(s.attesi, s.passi, 1)))
+
+    def accendi(s):
+        if s.sc or s.guasto:
+            return not s.guasto
+        s.sc = bpy.data.scenes.new("Fucina · forno")
+        try:
+            if "cycles" not in bpy.context.preferences.addons:
+                _lettore("cycles")
+            s.sc.render.engine = "CYCLES"
+            c = s.sc.cycles
+            c.samples, c.use_adaptive_sampling, c.use_denoising, c.device = 4, False, False, "CPU"
+        except (TypeError, AttributeError):
+            s.guasto = "per portare i materiali fatti con i nodi serve Cycles: accendilo in Preferenze › Add-on"
+        s.sc.render.fps, s.sc.render.fps_base = s.vecchia.render.fps, s.vecchia.render.fps_base
+        return not s.guasto
+
+    def spegni(s):
+        if s.sc:
+            bpy.data.scenes.remove(s.sc)
+            s.sc = None
+
+    def _uv(s, o, qui):
+        """UV nuove, senza sovrapposizioni. Quelle di prima restano: i materiali le leggono ancora."""
+        me = o.data
+        prima = me.uv_layers.active
+        u = me.uv_layers.new(name="Fucina")
+        if not u:
+            return
+        nome = u.name
+        if prima:
+            me.uv_layers[prima.name].active_render = True
+        me.uv_layers.active = me.uv_layers[nome]
+        try:
+            with qui():
+                bpy.ops.object.mode_set(mode="EDIT")
+                bpy.ops.mesh.reveal()
+                bpy.ops.mesh.select_all(action="SELECT")
+                bpy.ops.uv.smart_project(angle_limit=1.15, island_margin=0.012)
+                bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError:
+            if o.mode != "OBJECT":
+                with qui():
+                    bpy.ops.object.mode_set(mode="OBJECT")
+        me.uv_layers.active = me.uv_layers[nome]
+        if _uv_buone(me):
+            return
+        # una casella per faccia: meno elegante, ma non sbaglia mai
+        n = len(me.polygons)
+        tot = np.empty(n, np.int32)
+        me.polygons.foreach_get("loop_total", tot)
+        k = math.ceil(math.sqrt(n))
+        f = np.repeat(np.arange(n), tot)
+        i = np.arange(len(f)) - np.repeat(np.cumsum(tot) - tot, tot)
+        g = 2 * math.pi * (i + 0.5) / tot[f]
+        r = np.where(tot[f] == 4, 0.62, 0.46)
+        c = np.stack((f % k + 0.5 + r * np.cos(g), f // k + 0.5 + r * np.sin(g)), 1) / k
+        me.uv_layers.active.uv.foreach_set("vector", c.astype(np.float32).ravel())
+
+    def cuoci(s, ob, me, mat, tempi, titolo):
+        """Texture di questo oggetto. Restituisce (dati dell'aspetto, mesh con le UV giuste o None se vanno bene le sue)."""
+        mi = np.empty(len(me.polygons), np.int32)
+        me.polygons.foreach_get("material_index", mi)
+        usati = sorted(set(np.clip(mi, 0, len(mat) - 1).tolist()))
+        uno = len(usati) == 1 and mat[usati[0]] is not None and _solo_uv(mat[usati[0]])
+        buone = _uv_buone(me)
+        foglio = uno and me.uv_layers.active is not None
+        if foglio and not buone:
+            u = np.empty(len(me.loops) * 2, np.float32)
+            me.uv_layers.active.uv.foreach_get("vector", u)
+            foglio = u.min() > -0.002 and u.max() < 1.002
+        k = ("mat", mat[usati[0]].name, tuple(tempi)) if foglio else ("ob", ob.data.name if not ob.modifiers and ob.type == "MESH" else ob.name, tuple(m.name if m else "" for m in mat), tuple(tempi))
+        if k in s.fatti:
+            return s.fatti[k]
+        if not s.accendi():
+            raise Errore(s.guasto)
+        o, tmp, copie = None, [], []
+        try:
+            if foglio:
+                d = bpy.data.meshes.new("Fucina · foglio")
+                d.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+                d.uv_layers.new(name="UVMap").uv.foreach_set("vector", (0, 0, 1, 0, 1, 1, 0, 1))
+            elif ob.type == "MESH" and me == ob.data:
+                d = me.copy()
+            else:
+                d = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()), preserve_all_data_layers=True, depsgraph=bpy.context.evaluated_depsgraph_get())
+            o = bpy.data.objects.new("Fucina · forno", d)
+            if not foglio:
+                o.matrix_world = ob.matrix_world
+            s.sc.collection.objects.link(o)
+            vl = s.sc.view_layers[0]
+            vl.update()
+            vl.objects.active = o
+            o.select_set(True, view_layer=vl)
+            qui = lambda: bpy.context.temp_override(scene=s.sc, view_layer=vl, active_object=o, object=o, selected_objects=[o], selected_editable_objects=[o])
+            nuove = not foglio and not buone
+            if nuove:
+                s._uv(o, qui)
+            note = set()
+            n = len(tempi)
+            g = 1 if n < 2 else {4: 2, 16: 4, 64: 8}[n]
+            # attorno a ogni fotogramma Fucina ripete il bordo per 8 pixel (4 negli 8 × 8): qui si cuoce la parte dentro
+            L = s.lato if g == 1 else 1024 // g - (8 if g == 8 else 16)
+            im = bpy.data.images.new("Fucina · forno", L, L, alpha=True, float_buffer=True)
+            tmp.append((bpy.data.images, im))
+            giri = []
+            for vuoto in (False, True):
+                if vuoto and "vuoto" not in note:
+                    giri.append(None)
+                    continue
+                d.materials.clear()
+                for i in ([usati[0]] if foglio else range(len(mat))):
+                    m = mat[i].copy() if mat[i] and mat[i].node_tree and _uscita(mat[i].node_tree) else bpy.data.materials.new("Fucina · vuoto")
+                    tmp.append((bpy.data.materials, m))
+                    if bpy.app.version < (5, 0, 0):
+                        m.use_nodes = True
+                    if not mat[i] or not mat[i].node_tree:
+                        p = next((x for x in m.node_tree.nodes if x.type == "BSDF_PRINCIPLED"), None)
+                        if p and mat[i]:
+                            p.inputs["Base Color"].default_value = mat[i].diffuse_color
+                    _piatto(m.node_tree, vuoto, copie, note)
+                    u = _uscita(m.node_tree)
+                    u.target = "ALL"
+                    u.is_active_output = True
+                    for x in ("Volume", "Displacement"):
+                        for l in list(u.inputs[x].links):
+                            m.node_tree.links.remove(l)
+                    t = m.node_tree.nodes.new("ShaderNodeTexImage")
+                    t.image = im
+                    for x in m.node_tree.nodes:
+                        x.select = False
+                    t.select = True
+                    m.node_tree.nodes.active = t
+                    d.materials.append(m)
+                if not foglio:
+                    d.polygons.foreach_set("material_index", np.clip(mi, 0, len(mat) - 1).astype(np.int32))
+                fr = []
+                for f in tempi:
+                    s.sc.frame_set(int(math.floor(f)), subframe=f - math.floor(f))
+                    with qui():
+                        s.avanza()
+                        bpy.ops.object.bake(type="EMIT", margin=max(3, L // 48), margin_type="EXTEND", use_clear=True, target="IMAGE_TEXTURES", save_mode="INTERNAL", use_selected_to_active=False)
+                    a = np.empty(L * L * 4, np.float32)
+                    im.pixels.foreach_get(a)
+                    fr.append(a.reshape(L, L, 4)[::-1].copy())
+                giri.append(np.stack(fr))
+            r = _componi(giri[0], giri[1], note, g)
+            r["durata"] = (tempi[1] - tempi[0]) * n if n > 1 else 0.0
+            uno = mat[usati[0]].name if len(usati) == 1 and mat[usati[0]] else ""
+            r["titolo"] = uno if foglio else f"{uno} · {titolo}" if uno and uno != titolo else titolo
+            r["chi"] = mat[usati[0]] if foglio else ob
+            r["chiave"] = "cotto:" + ":".join(map(str, k[:2]))
+            r["fissa"] = nuove
+            if nuove:
+                # questa mesh ha le UV su cui è stata cotta la texture: serve finché l'oggetto non è partito
+                bpy.data.objects.remove(o, do_unlink=True)
+                o = None
+            s.fatti[k] = (r, d if nuove else None)
+            return s.fatti[k]
+        finally:
+            if o:
+                d = o.data
+                bpy.data.objects.remove(o, do_unlink=True)
+                bpy.data.meshes.remove(d)
+            for dove, x in tmp:
+                dove.remove(x)
+            for x in copie:
+                bpy.data.node_groups.remove(x)
+
+    def pulisci(s):
+        for r, me in s.fatti.values():
+            if me:
+                bpy.data.meshes.remove(me)
+        s.fatti = {}
+        if s.passi:
+            bpy.context.window_manager.progress_end()
+        s.spegni()
+
+
+def _componi(c, t, note, g):
+    """Dai fotogrammi cotti (già moltiplicati per la copertura) a un PNG con il suo alfa e la sua luce."""
+    dentro = c[..., 3] > 0.5
+    v = 1.0 - np.clip(t[..., 0], 0, 1) if t is not None else np.ones(c.shape[:3], np.float32)
+    rgb = np.maximum(c[..., :3], 0)
+    if "somma" in note:
+        v = np.maximum(v, np.clip(rgb.max(-1), 0, 1))
+    pieni = dentro & (v > 0.02)
+    rgb = rgb / np.maximum(v, 0.004)[..., None]
+    luce = 0.0
+    if "luce" in note:
+        q = float(np.percentile(rgb.max(-1)[pieni], 99.7)) if pieni.any() else 1.0
+        luce = max(1.0, q)
+        rgb = rgb / luce
+    rgb = np.clip(rgb, 0, 1)
+    medio = rgb[pieni].mean(0) if pieni.any() else np.zeros(3)
+    rgb[~pieni] = medio
+    v = np.where(dentro, v, 1.0 if t is None and "somma" not in note else 0.0)
+    rgb = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * rgb ** (1 / 2.4) - 0.055)
+    o = (np.concatenate((rgb, v[..., None]), -1) * 255 + 0.5).astype(np.uint8)
+    n, h, w, _ = o.shape
+    ciclo = False
+    if g > 1:
+        # se dall'ultimo quadro al primo si passa come tra due quadri vicini, il movimento gira all'infinito
+        q = o.astype(np.float32)
+        salti = [float(np.abs(q[i] - q[i - 1]).mean()) for i in range(n)]
+        ciclo = salti[0] <= 1.5 * float(np.median(salti[1:])) + 0.05
+    o = o.reshape(g, g, h, w, 4).transpose(0, 2, 1, 3, 4).reshape(g * h, g * w, 4) if g > 1 else o[0]
+    return {"png": base64.b64encode(png(o.shape[1], o.shape[0], o)).decode(), "glow": round(luce, 3), "cut": bool((v[dentro] < 0.97).any()), "griglia": g, "ciclo": ciclo, "note": sorted(note)}
+
+
+def _note_forno(c):
+    if "vista" in c["note"]:
+        yield f"{c['titolo']}: l'effetto Fresnel dipende da dove guardi, nella texture vale una via di mezzo"
+    if "ombre" in c["note"]:
+        yield f"{c['titolo']}: le ombre toon dipendono dalla luce, nella texture resta il tono chiaro"
+
+
 # ---------------------------------------------------------------- leggere i modelli
 def _attr(me, nome, dominio, tipo=bool, campo="value"):
     a = me.attributes.get(nome)
@@ -395,14 +881,23 @@ class Forma:
             bpy.data.meshes.remove(s.tmp)
 
 
-def materiali_di(ob):
-    v = [materiale(s.material) for s in ob.material_slots] or [materiale(None)]
-    return v
+def slot_di(ob, me=None):
+    """I materiali dell'oggetto, compresi quelli che arrivano dai nodi geometrici."""
+    v = [s.material for s in ob.material_slots]
+    if me is None and any(m.type == "NODES" and m.show_viewport for m in ob.modifiers):
+        me = getattr(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()), "data", None)
+    if me is not None and hasattr(me, "materials"):
+        v += [m.original if m else None for m in list(me.materials)[len(v):]]
+    return v or [None]
+
+
+def materiali_di(ob, me=None):
+    return [materiale(m) for m in slot_di(ob, me)]
 
 
 def aspetto(ob, me):
     """Aspetto complessivo dell'oggetto e tinta di ogni materiale. Un MeshPart ha una texture sola: vince quella che copre più facce."""
-    m = materiali_di(ob)
+    m = materiali_di(ob, me)
     avv = []
     mi = np.empty(len(me.polygons), np.int32)
     me.polygons.foreach_get("material_index", mi)
@@ -421,7 +916,7 @@ def aspetto(ob, me):
         capo = next(x for x in m if x["image"] and x["image"].name == n)
     o = dict(capo)
     tinte = [x["color"] for x in m]
-    usa = capo["vertex"] or not ob.material_slots or any(x["vertex"] for x in m)
+    usa = capo["vertex"] or not any(slot_di(ob, me)) or any(x["vertex"] for x in m)
     attr = me.color_attributes.active_color
     if not usa and attr is not None and not attr.name.startswith("Fucina"):
         attr = None
@@ -529,7 +1024,18 @@ def _deforma(ob):
 
 
 def _nodi_animati(ob):
-    return [s.material for s in ob.material_slots if s.material and (_animato(s.material) or _animato(s.material.node_tree))]
+    return [m for m in slot_di(ob) if m and (_animato(m) or _animato(m.node_tree) or m.node_tree and any(n.type == "GROUP" and _animato(n.node_tree) for n in _in_uso(m.node_tree)))]
+
+
+def _figura_mossa(ob):
+    """La superficie cambia nel tempo: nodi animati, oppure un filmato."""
+    return bool(_nodi_animati(ob)) or any(n.type == "TEX_IMAGE" and n.image and n.image.source in {"SEQUENCE", "MOVIE"} for m in slot_di(ob) if m and m.node_tree for n in _in_uso(m.node_tree))
+
+
+def _da_cuocere(ob):
+    """Un materiale che `materiale()` non sa raccontare, o più immagini sullo stesso oggetto."""
+    v = [m for m in slot_di(ob) if m]
+    return any(not semplice(m) for m in v) or len({x["image"].name for x in map(materiale, v) if x["image"]}) > 1
 
 
 def periodo(obs):
@@ -537,14 +1043,14 @@ def periodo(obs):
     sc, _ = vista()
     a, b = (sc.frame_preview_start, sc.frame_preview_end) if sc.use_preview_range else (sc.frame_start, sc.frame_end)
     fisica = any(o.rigid_body or any(m.type in {"CLOTH", "SOFT_BODY", "FLUID", "NODES", "WAVE", "OCEAN", "MESH_SEQUENCE_CACHE", "MESH_CACHE"} for m in o.modifiers) for x in obs for o in _legami(x))
-    f = max([_fine_azione(i) for x in obs for o in _legami(x) for i in [o, o.data, getattr(o.data, "shape_keys", None)] if i] + [_fine_azione(i) for x in obs for m in _nodi_animati(x) for i in (m, m.node_tree)], default=0.0)
+    f = max([_fine_azione(i) for x in obs for o in _legami(x) for i in [o, o.data, getattr(o.data, "shape_keys", None)] if i] + [_fine_azione(i) for x in obs for m in _nodi_animati(x) for i in [m, m.node_tree] + [n.node_tree for n in _in_uso(m.node_tree) if n.type == "GROUP" and n.node_tree]], default=0.0)
     if f > a and not fisica and not sc.use_preview_range:
         b = min(b, math.ceil(f))
     return a, max(a, min(b, a + 3599))
 
 
-def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=None):
-    """Tutto ciò che serve a Fucina per ricostruire questi oggetti. `dove`: effect = al loro posto, library = solo il modello."""
+def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=None, forno=None):
+    """Tutto ciò che serve a Fucina per ricostruire questi oggetti. `dove`: effect = al loro posto, library = solo il modello. `forno`: cuoce in texture i materiali che lo richiedono."""
     sc, vl = vista()
     k = misura()
     avv = avvisa if avvisa is not None else []
@@ -553,16 +1059,22 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
     imgs, rotte, out, prima = {}, set(), [], {}
     ora = (sc.frame_current, sc.frame_subframe)
     mossi = [o for o in obs if anima and dove == "effect" and (_muove(o) or _animato(o))]
-    colori = [o for o in obs if anima and dove == "effect" and _nodi_animati(o)]
+    crudi = {o.name for o in obs if _da_cuocere(o)} if forno and dove == "effect" else set()
+    if len(crudi) > 24:
+        forno.lato = min(forno.lato, 256 if len(crudi) <= 80 else 128)
+    colori = [o for o in obs if anima and dove == "effect" and o.name not in crudi and _nodi_animati(o)]
+    figure = [o for o in obs if anima and o.name in crudi and _figura_mossa(o)]
     molli = [o for o in obs if deforma and _deforma(o)]
-    f0, f1 = periodo(mossi + colori + molli) if mossi or colori or molli else (ora[0], ora[0])
+    if forno:
+        forno.attesi = 2 * (len(crudi) - len(figure) + len(figure) * forno.quadri)
+    f0, f1 = periodo(mossi + colori + molli + figure) if mossi or colori or molli or figure else (ora[0], ora[0])
     n = f1 - f0 + 1
     serie = {o.name: {"m": [], "vis": [], "look": [], "forme": []} for o in set(mossi + colori + molli)}
     foto = sorted({round(i * (n - 1) / max(1, min(forme, n) - 1)) for i in range(min(forme, n))}) if n > 1 else []
     try:
         if n > 1:
             fs = set(foto)
-            for i in range(n):
+            for i in range(n if mossi or colori or molli else 0):
                 sc.frame_set(f0 + i)
                 dg = bpy.context.evaluated_depsgraph_get()
                 for o in mossi + [c for c in colori if c not in mossi]:
@@ -579,6 +1091,13 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                             serie[o.name]["forme"].append(None if me is None or not len(me.polygons) else (np.array([len(me.vertices), len(me.loops)]), _coord(me), rete(me)))
             sc.frame_set(f0)
             dg = bpy.context.evaluated_depsgraph_get()
+        def tempi(o, s):
+            """Fotogrammi da cuocere: uno solo, o quelli del flipbook lungo il tempo in cui l'oggetto si vede."""
+            if o not in figure or n < 2 or forno.quadri < 2:
+                return [f0 if n > 1 else ora[0]]
+            v = [i for i in range(n) if not s.get("vis") or s["vis"][i] and max(sum(abs(s["m"][i][r][c]) for r in range(3)) for c in range(3)) > 1e-5] or [0]
+            return [f0 + v[0] + (v[-1] - v[0] + 1) * q / forno.quadri for q in range(forno.quadri)]
+
         def uno(o):
             j = {"uid": o.name, "name": o.name}
             s = serie.get(o.name, {})
@@ -598,14 +1117,29 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                     avv.append(f"{o.name}: non ha facce" + (" (se crea istanze, aggiungi il nodo Realize Instances)" if any(x.type == "NODES" for x in o.modifiers) else ""))
                     return None
                 m, tinte, attr, a = aspetto(o, me)
+                fr = [f for f in s.get("forme", []) if f]
+                stesse = not any(np.any(f[0] != fr[0][0]) for f in fr) and all(f[1].shape == fr[0][1].shape for f in fr)
+                cotto, sua = None, me
+                if o.name in crudi:
+                    try:
+                        cotto, nuova = forno.cuoci(o, me, slot_di(o, me), tempi(o, s), o.name)
+                        if nuova and not stesse:
+                            cotto = None
+                            raise Errore("cambia forma nel tempo e ha bisogno di UV nel suo riquadro")
+                        sua, a = nuova or me, []
+                        m = dict(m, color=[1.0, 1.0, 1.0], alpha=1.0, glow=cotto["glow"], cut=cotto["cut"], glass=False, image=None)
+                        tinte, attr = None, ""
+                    except (Errore, RuntimeError, TypeError, ValueError, KeyError) as e:
+                        if not isinstance(e, Errore):
+                            traceback.print_exc()
+                        avv.append(f"{o.name}: materiale semplificato, {perche(e)}")
                 avv.extend(a)
                 if chi and chi in prima and o.name not in molli:
                     j["same"] = prima[chi]
                 else:
-                    j["mesh"] = rete(me, cuoci, tinte, attr)
-                if len([1 for f in s.get("forme", []) if f]) > 1:
-                    fr = [f for f in s["forme"] if f]
-                    if not any(np.any(f[0] != fr[0][0]) for f in fr) and all(f[1].shape == fr[0][1].shape for f in fr):
+                    j["mesh"] = rete(sua, cuoci, tinte, attr)
+                if len(fr) > 1:
+                    if stesse:
                         if max(float(np.abs(f[1] - fr[0][1]).max()) for f in fr) > 1e-4:
                             c = np.array(cuoci)[:3, :3]
                             v = np.stack([f[1] @ c.T for f in fr])
@@ -627,6 +1161,19 @@ def pacco(obs, dove, anima=True, deforma=True, forme=16, collega=True, avvisa=No
                         avv.append(f"l'immagine {im.name} non è leggibile")
                 m["image"] = im.name if im.name in imgs else None
             j["mat"] = {q: m[q] for q in ("color", "alpha", "glow", "image", "cut", "glass", "one_sided")}
+            if cotto:
+                q, chi = cotto["chiave"], cotto["chi"]
+                if q not in imgs:
+                    imgs[q] = {"name": cotto["titolo"], "png": cotto["png"], "id": chi.get("fucina_tex", "") if chi.get("fucina_tex_pr", "") == st.pr else ""}
+                    if cotto["griglia"] > 1:
+                        imgs[q].update(grid=cotto["griglia"], loop=cotto["ciclo"])
+                    avv.extend(x for x in _note_forno(cotto) if x not in avv)
+                j["mat"]["image"] = q
+                if cotto["griglia"] > 1:
+                    j["mat"]["flip"] = round(cotto["griglia"] ** 2 / max(1e-3, cotto["durata"] / fps), 3)
+                st.cotti[q] = chi
+                if cotto["fissa"]:
+                    st.fissi.add(o.name)
             t, q, sca = w.decompose()
             j["loc"], j["rot"], j["scale"] = list(t), [q.x, q.y, q.z, q.w], [round(abs(x), 6) for x in sca]
             if mossa:
@@ -1389,6 +1936,7 @@ class Stato:
         s.sporchi, s.volo, s.rinvio = {}, set(), {}
         s.muto = 0
         s.nomi, s.visti, s.pesanti = {}, 0.0, set()
+        s.cotti, s.fissi = {}, set()
 
     # i legami stanno negli oggetti (restano nel file .blend) e, durante il lavoro, qui: così Ctrl+Z non li confonde
     def scansiona(s):
@@ -1521,13 +2069,15 @@ def esito(j, r, obs):
         o = per.get(x["uid"])
         if o:
             st.lega(o, x["id"], r["pr"], x["rev"], x["layer"])
-            if any(y["uid"] == x["uid"] and ("seq" in y or "anim" in y) for y in j["objects"]):
+            if x["uid"] in st.fissi or any(y["uid"] == x["uid"] and ("seq" in y or "anim" in y) for y in j["objects"]):
                 o["fucina_fermo"] = True
             elif "fucina_fermo" in o:
                 del o["fucina_fermo"]
     for k, v in r.get("images", {}).items():
         i = bpy.data.images.get(k)
-        if i:
+        if k in st.cotti:
+            st.cotti[k]["fucina_tex"], st.cotti[k]["fucina_tex_pr"] = v["id"], r["pr"]
+        elif i:
             i["fucina_id"], i["fucina_pr"] = v["id"], r["pr"]
 
 
@@ -1537,10 +2087,14 @@ def spedisci(obs, dove):
         raise Errore("scegli almeno un oggetto con delle facce")
     c = opz()
     avv = []
+    forno = Forno(int(c.lato), int(c.quadri)) if c.cuoci else None
     st.muto += 1
+    st.cotti, st.fissi = {}, set()
     try:
-        j = pacco(obs, dove, c.movimento, c.deformazioni, c.forme, True, avv)
+        j = pacco(obs, dove, c.movimento, c.deformazioni, c.forme, True, avv, forno)
     finally:
+        if forno:
+            forno.pulisci()
         st.muto -= 1
     if not j["objects"]:
         raise Errore("; ".join(avv) or "non c'è niente da mandare")
@@ -1840,6 +2394,9 @@ class Opzioni(bpy.types.PropertyGroup):
     movimento: bpy.props.BoolProperty(name="Con il movimento", default=True, description="Porta anche posizione, rotazione, scala, comparsa e colore fotogramma per fotogramma")
     deformazioni: bpy.props.BoolProperty(name="Con le deformazioni", default=True, description="Tessuti, fluidi, shape key, ossa e nodi che cambiano la forma diventano una sequenza di mesh")
     forme: bpy.props.IntProperty(name="Forme", default=16, min=2, max=60, description="Quante forme tenere di una deformazione: in Roblox ognuna è un MeshPart")
+    cuoci: bpy.props.BoolProperty(name="Cuoci i materiali", default=True, description="Rumore, rampe, maschere e miscele di nodi diventano una texture. Quelli animati diventano un flipbook")
+    lato: bpy.props.EnumProperty(name="Texture", default="512", items=[("256", "256", ""), ("512", "512", ""), ("1024", "1024", "")], description="Lato della texture cotta")
+    quadri: bpy.props.EnumProperty(name="Fotogrammi", default="16", items=[("1", "Ferma", "Solo il primo fotogramma"), ("4", "4", "2 × 2, ognuno da 512"), ("16", "16", "4 × 4, ognuno da 256"), ("64", "64", "8 × 8, ognuno da 128")], description="Quanti fotogrammi ha il flipbook di un materiale animato")
     scala: bpy.props.FloatProperty(name="Stud per unità", default=1.0, min=0.001, max=1000.0, description="Quanti stud di Roblox vale un'unità di Blender")
     mesh: bpy.props.EnumProperty(name="Mesh", items=_voci("meshes"))
     effetto: bpy.props.EnumProperty(name="Effetto", items=_voci("effects"))
@@ -2019,6 +2576,11 @@ class FUCINA_PT_manda(_Figlio, bpy.types.Panel):
         k.prop(c, "deformazioni")
         if c.deformazioni:
             k.prop(c, "forme")
+        k.prop(c, "cuoci")
+        if c.cuoci:
+            r = k.row(align=True)
+            r.prop(c, "lato", text="")
+            r.prop(c, "quadri", text="")
         l.prop(c, "scala")
 
 
@@ -2216,7 +2778,9 @@ def converti(f, uscita):
     if len(obs) > 400:
         avv.append(f"{len(obs)} oggetti: ho preso i primi 400")
         obs = obs[:400]
-    j = pacco(obs, "effect", True, True, 24, False, avv) if obs else {"objects": [], "images": {}, "fps": 30}
+    forno = Forno()
+    j = pacco(obs, "effect", True, True, 24, False, avv, forno) if obs else {"objects": [], "images": {}, "fps": 30}
+    forno.pulisci()
     j["clips"], j["notes"] = clip, avv
     if not j["objects"] and not clip:
         raise Errore("nel file non c'è niente che Fucina possa usare")

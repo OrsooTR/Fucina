@@ -104,6 +104,17 @@ K.emitter = {
 	end,
 	stop = function(_, _, s) s.e.Enabled = false end,
 }
+-- posizione della texture sulla mesh: scorrimento, ripetizioni e riquadro del flipbook (senza il bordo, dove il filtro prenderebbe il fotogramma accanto)
+local function stendi(l, q, lt, im)
+	local uo, us = V2(l, "uv_offset", lt) + V2(l, "uv_scroll", 0) * lt, V2(l, "uv_scale", lt)
+	if N(l, "flipbook", 0) > 0 and im then
+		local nf, fps, b = im.cols * im.rows, N(l, "flip_fps", 0), math.max(im.border or 0, 1) / math.max(im.size or 1024, 1)
+		local x = if fps > 0 then lt * fps else lt / l.dur * nf
+		x = floor(if im.loop and fps > 0 then x % nf else math.min(x, nf - 1))
+		us = Vector2.new(1 / im.cols - 2 * b, 1 / im.rows - 2 * b) uo = Vector2.new(x % im.cols / im.cols + b, x // im.cols / im.rows + b)
+	end
+	if q.uo ~= uo or q.us ~= us then q.uo, q.us = uo, us q.tex.UVOffset = uo q.tex.UVScale = us end
+end
 K.mesh = {
 	start = function(h, l, s)
 		s.n = math.max(1, N(l, "copies", 0)) s.parts = {}
@@ -131,12 +142,10 @@ K.mesh = {
 				q.p.CFrame = w * CFrame.new(q.off * S)
 				local tr = N(l, "Transparency", lt) local br = N(l, "Brightness", lt)
 				if surf == "energia" then
-					q.p.Transparency = tr if q.tex then q.tex.Transparency = tr q.tex.Color3 = C(l, "Color", lt, br) else q.p.Color = C(l, "Color", lt, math.min(br, 1)) end
+					q.p.Transparency = tr if q.tex then q.tex.Transparency = tr q.tex.Color3 = C(l, "Color", lt, br) stendi(l, q, lt, im) else q.p.Color = C(l, "Color", lt, math.min(br, 1)) end
 				elseif q.tex and surf == "decal" then
 					q.tex.Transparency = tr q.tex.Color3 = C(l, "Color", lt, br)
-					local uo, us = V2(l, "uv_offset", lt) + V2(l, "uv_scroll", 0) * lt, V2(l, "uv_scale", lt)
-					if N(l, "flipbook", 0) > 0 and im then local nf = im.cols * im.rows local fps = N(l, "flip_fps", 0) local x = if fps > 0 then lt * fps else lt / l.dur * nf x = if im.loop and fps > 0 then x % nf else math.min(x, nf - 1) x = floor(x) us = Vector2.new(1 / im.cols, 1 / im.rows) uo = Vector2.new(x % im.cols, x // im.cols) * us end
-					if s.uo ~= uo or s.us ~= us then q.tex.UVOffset = uo q.tex.UVScale = us end
+					stendi(l, q, lt, im)
 				else
 					q.p.Transparency = if surf == "glass" then 1 - (1 - tr) * 0.55 elseif surf == "forcefield" then tr else tr
 					q.p.Color = C(l, "Color", lt, math.min(br, 1)) if q.tex then q.tex.Transparency = tr end
