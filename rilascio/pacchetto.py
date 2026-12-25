@@ -70,7 +70,8 @@ def main():
     file, launcher = [exe / "fucina.exe", exe / "fucina-cli.exe", RADICE / "LEGGIMI.md"], exe / "fucina-launcher.exe"
     # la versione scritta dentro gli eseguibili deve essere quella che si pubblica
     for p, atteso in [(file[0], v), (launcher, vl)]:
-        if f"FileVersion\0{'' if len('FileVersion') % 2 else chr(0)}{atteso}\0".encode("utf-16-le") not in p.read_bytes():
+        chiave, valore = "FileVersion\0".encode("utf-16-le"), f"{atteso}\0".encode("utf-16-le")
+        if not re.search(re.escape(chiave) + rb"(\0\0)?" + re.escape(valore), p.read_bytes()):
             sys.exit(f"{p.name} non è la versione {atteso}: va ricompilato")
     # sul PC di chi scarica non ci sono le librerie del compilatore
     for p in [*file[:2], launcher]:
