@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct MeshData { pub pos: Vec<Vec3>, pub nrm: Vec<Vec3>, pub uv: Vec<Vec2>, pub col: Vec<[f32; 4]>, pub idx: Vec<u32> }
+pub struct MeshData { pub pos: Vec<Vec3>, pub nrm: Vec<Vec3>, pub uv: Vec<Vec2>, pub col: Vec<[f32; 4]>, pub idx: Vec<u32>,
+    /// A quale pezzo appartiene ogni vertice, quando si sa (modelli rotti a mano): due pezzi che si toccano restano distinti. Vuoto = si deduce da chi è attaccato a chi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub pz: Vec<u32> }
 
 impl MeshData {
     pub fn tris(&self) -> usize { self.idx.len() / 3 }
@@ -18,6 +20,7 @@ impl MeshData {
         self.pos.extend(o.pos.iter().map(|p| m.transform_point3(*p)));
         self.nrm.extend(o.nrm.iter().map(|n| (nm * *n).normalize_or_zero()));
         self.uv.extend(&o.uv); self.col.extend(&o.col);
+        if (self.pz.len() == b as usize && b > 0 || o.pz.len() == o.pos.len()) && !(self.pz.is_empty() && o.pz.is_empty()) { if self.pz.len() != b as usize { self.pz = vec![0; b as usize]; } let k = self.pz.iter().max().map_or(0, |x| x + 1); if o.pz.len() == o.pos.len() { self.pz.extend(o.pz.iter().map(|x| x + k)); } else { self.pz.extend(vec![k; o.pos.len()]); } } else { self.pz.clear(); }
         let flip = Mat3::from_mat4(m).determinant() < 0.0;
         for t in o.idx.chunks(3) { if flip { self.idx.extend([b + t[0], b + t[2], b + t[1]]) } else { self.idx.extend([b + t[0], b + t[1], b + t[2]]) } }
     }
@@ -30,8 +33,16 @@ impl MeshData {
     }
     pub fn flat(&mut self) {
         let mut o = MeshData::default();
-        for t in self.idx.chunks(3) { let i = [t[0] as usize, t[1] as usize, t[2] as usize]; let n = (self.pos[i[1]] - self.pos[i[0]]).cross(self.pos[i[2]] - self.pos[i[0]]).normalize_or(Vec3::Y); for j in i { let v = o.v(self.pos[j], n, self.uv[j]); o.col[v as usize] = self.col[j]; o.idx.push(v); } }
+        for t in self.idx.chunks(3) { let i = [t[0] as usize, t[1] as usize, t[2] as usize]; let n = (self.pos[i[1]] - self.pos[i[0]]).cross(self.pos[i[2]] - self.pos[i[0]]).normalize_or(Vec3::Y); for j in i { let v = o.v(self.pos[j], n, self.uv[j]); o.col[v as usize] = self.col[j]; if self.pz.len() == self.pos.len() { o.pz.push(self.pz[j]); } o.idx.push(v); } }
         *self = o;
+    }
+    fn retro(&mut self, pz: &[u32]) { if !pz.is_empty() { self.pz = [pz, pz].concat(); } }
+    /// Numero del pezzo per ogni vertice, da 0 in su, e quanti sono.
+    pub fn pezzi(&self) -> (Vec<u32>, usize) {
+        let mut nuovo: std::collections::HashMap<u32, u32> = Default::default(); if self.pz.len() == self.pos.len() { let v = self.pz.iter().map(|x| { let n = nuovo.len() as u32; *nuovo.entry(*x).or_insert(n) }).collect(); return (v, nuovo.len()); }
+        let mut p: Vec<u32> = (0..self.pos.len() as u32).collect(); fn rad(p: &mut [u32], mut i: u32) -> u32 { while p[i as usize] != i { p[i as usize] = p[p[i as usize] as usize]; i = p[i as usize]; } i }
+        let mut m: std::collections::HashMap<[i32; 3], u32> = Default::default(); for i in 0..self.pos.len() { let q = self.pos[i] * 2048.0; let k = [q.x.round() as i32, q.y.round() as i32, q.z.round() as i32]; let j = *m.entry(k).or_insert(i as u32); let (a, b) = (rad(&mut p, i as u32), rad(&mut p, j)); p[a as usize] = b; } for t in self.idx.chunks_exact(3) { let a = rad(&mut p, t[0]); for j in &t[1..] { let b = rad(&mut p, *j); p[b as usize] = a; } }
+        let v = (0..self.pos.len() as u32).map(|i| { let r = rad(&mut p, i); let n = nuovo.len() as u32; *nuovo.entry(r).or_insert(n) }).collect(); (v, nuovo.len())
     }
     fn quad(&mut self, a: u32, b: u32, c: u32, d: u32) { self.idx.extend([a, b, c, a, c, d]); }
     /// Griglia parametrica: f(u, v) -> posizione, UV = (u, 1 - v)
@@ -71,7 +82,8 @@ pub fn gen_specs() -> Vec<Spec> {
         n("g.shards", "Schegge sparse", SO, "Frammenti sparsi in un volume").i("count", 24, 1, 400, "Quanti").f("radius", 3.0, 0.0, 200.0, "Raggio").v2("size", [0.2, 0.9], 0.001, 100.0, "Dimensione").f("long", 2.2, 0.1, 10.0, "Allungamento").f("outward", 0.6, 0.0, 1.0, "Orientati verso l'esterno").i("seed", 1, 0, 9999, "Seme"),
         n("g.petals", "Petali", SO, "Petali curvi attorno a un centro: loto, artigli, lame rotanti").i("count", 8, 1, 64, "Quanti").f("length", 4.0, 0.01, 200.0, "Lunghezza").f("width", 1.4, 0.001, 100.0, "Larghezza").f("open", 45.0, -180.0, 180.0, "Apertura: 0 = in verticale, 90 = piatti").f("curl", 40.0, -360.0, 360.0, "Curvatura").f("inner", 0.4, 0.0, 100.0, "Distanza dal centro").f("cup", 0.25, -2.0, 2.0, "Concavità").i("rows", 10, 1, 60, "Dettaglio"),
         n("g.blade", "Lama", SO, "Lama d'arma con filo e punta").f("length", 4.2, 0.05, 100.0, "Lunghezza").f("width", 0.34, 0.001, 20.0, "Larghezza").f("thick", 0.09, 0.0005, 10.0, "Spessore").f("curve", 0.25, -10.0, 10.0, "Curvatura").f("tip", 0.16, 0.01, 1.0, "Lunghezza della punta").i("rows", 18, 2, 100, "Dettaglio"),
-        n("g.import", "Mesh importata", SO, "OBJ importato nel progetto").asset("data", "blob", "File importato").f("scale", 1.0, 0.0001, 1000.0, "Scala"),
+        n("g.edit", "Modello a mano", SO, "Modello costruito faccia per faccia nello spazio Mesh (o con l'operazione poly): estrudi, smussa, taglia, scolpisci, rompi in pezzi").f("angolo", 40.0, 0.0, 180.0, "Le facce che si incontrano con un angolo minore di questo sembrano una superficie unica. 0 = tutte sfaccettate").i("suddividi", 0, 0, 3, "Superficie morbida: ogni livello arrotonda la forma e quadruplica le facce").en("specchio", &["no", "x", "y", "z"], "Specchio dal vivo: modelli una metà (quella positiva) e l'altra segue"),
+        n("g.import", "Mesh importata", SO, "Modello importato da un file").asset("data", "blob", "File importato").f("scale", 1.0, 0.0001, 1000.0, "Scala"),
     ]
 }
 pub fn mod_specs() -> Vec<Spec> {
@@ -94,6 +106,7 @@ pub fn mod_specs() -> Vec<Spec> {
         n("m.color", "Colore vertici", O, "Sfumatura nei vertici, moltiplicata alla texture").col("bottom", 0xffffff, "In basso").col("top", 0xffffff, "In alto").en("axis", &["y", "x", "z", "u", "v"], "Lungo"),
         n("m.shade", "Ombreggiatura", O, "Facce piatte o morbide").en("mode", &["flat", "smooth"], "Tipo"),
         n("m.subdivide", "Suddividi", O, "Più triangoli, utile prima di deformare").i("times", 1, 1, 4, "Quante volte"),
+        n("m.pezzi", "Fai volare i pezzi", O, "Prende ogni pezzo staccato della mesh e lo lancia via: rompi un modello, poi anima questo da 0 a 1 (al contrario per ricomporlo)").f("esplode", 0.5, 0.0, 1.0, "Quanto è avanti l'esplosione: animalo da 0 a 1").f("spinta", 5.0, -200.0, 200.0, "Quanto lontano arrivano, in stud. Negativo = verso il centro").v3("centro", [0.0; 3], -200.0, 200.0, "Da dove parte la spinta").v3("verso", [0.0; 3], -200.0, 200.0, "Spinta in più uguale per tutti, ad esempio nella direzione del colpo").f("cade", 0.0, -200.0, 200.0, "Quanto scendono alla fine").f("giro", 260.0, 0.0, 3600.0, "Gradi di rotazione alla fine").f("ritardo", 0.25, 0.0, 0.95, "I pezzi lontani dal centro partono dopo: la rottura si propaga").f("svanisce", 1.0, 0.0, 1.0, "Quanto si rimpiccioliscono alla fine: 1 = spariscono, come nelle scene anime").f("caso", 0.5, 0.0, 1.0, "Quanto ogni pezzo fa di testa sua").i("seed", 1, 0, 9999, "Seme"),
         n("m.pivot", "Centra", O, "Sposta l'origine").en("to", &["center", "bottom", "top"], "Dove"),
     ]
 }
@@ -200,12 +213,18 @@ pub fn modify(m: &mut MeshData, g: &Props, t: f32) {
         "m.radial" => { let o = m.clone(); *m = MeshData::default(); let (n, r, arc, tl, rn) = (g.i("count", t).max(1), f("radius"), f("arc"), f("tilt"), f("random")); for k in 0..n { let mut q = Rng::new(k as u32, f("seed") as u32); let a = arc * k as f32 / if arc > 359.9 { n as f32 } else { (n - 1).max(1) as f32 } + q.s() * rn * arc / n as f32 * 0.4; let s = 1.0 + q.s() * rn * 0.45; m.append(&o, Mat4::from_rotation_y(-a.to_radians()) * Mat4::from_translation(vec3(0.0, 0.0, -r * (1.0 + q.s() * rn * 0.15))) * Mat4::from_rotation_x(-(tl + q.s() * rn * 12.0).to_radians()) * Mat4::from_scale(Vec3::splat(s))); } }
         "m.array" => { let o = m.clone(); *m = MeshData::default(); let (of, ro, sc) = (g.v3("offset", t), euler(g.v3("rot", t)), f("scale")); let st = Mat4::from_scale_rotation_translation(Vec3::splat(sc), ro, of); let mut x = Mat4::IDENTITY; for _ in 0..g.i("count", t).max(1) { m.append(&o, x); x = x * st; } }
         "m.mirror" => { let o = m.clone(); let s = match g.s("axis") { "y" => vec3(1., -1., 1.), "z" => vec3(1., 1., -1.), _ => vec3(-1., 1., 1.) }; m.append(&o, Mat4::from_scale(s)); }
-        "m.solid" => { let h = f("thickness"); let o = m.clone(); let mut b = o.clone(); for k in 0..b.pos.len() { b.pos[k] -= b.nrm[k] * h; b.nrm[k] = -b.nrm[k]; } for q in b.idx.chunks_mut(3) { q.swap(1, 2); } let n = m.pos.len() as u32; m.append(&b, Mat4::IDENTITY); let mut e: std::collections::HashMap<(u32, u32), i32> = Default::default(); for q in o.idx.chunks(3) { for (a, c) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { *e.entry((a, c)).or_default() += 1; } } let ed: Vec<_> = e.keys().filter(|(a, c)| !e.contains_key(&(*c, *a))).copied().collect(); for (a, c) in ed { m.idx.extend([a, a + n, c + n, a, c + n, c]); } }
-        "m.flip" => { if g.s("mode") == "flip" { for q in m.idx.chunks_mut(3) { q.swap(1, 2); } for n in &mut m.nrm { *n = -*n; } } else { let mut b = m.clone(); for q in b.idx.chunks_mut(3) { q.swap(1, 2); } for n in &mut b.nrm { *n = -*n; } m.append(&b, Mat4::IDENTITY); } }
+        "m.solid" => { let h = f("thickness"); let o = m.clone(); let mut b = o.clone(); for k in 0..b.pos.len() { b.pos[k] -= b.nrm[k] * h; b.nrm[k] = -b.nrm[k]; } for q in b.idx.chunks_mut(3) { q.swap(1, 2); } let n = m.pos.len() as u32; m.append(&b, Mat4::IDENTITY); m.retro(&o.pz); let mut e: std::collections::HashMap<(u32, u32), i32> = Default::default(); for q in o.idx.chunks(3) { for (a, c) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { *e.entry((a, c)).or_default() += 1; } } let ed: Vec<_> = e.keys().filter(|(a, c)| !e.contains_key(&(*c, *a))).copied().collect(); for (a, c) in ed { m.idx.extend([a, a + n, c + n, a, c + n, c]); } }
+        "m.flip" => { if g.s("mode") == "flip" { for q in m.idx.chunks_mut(3) { q.swap(1, 2); } for n in &mut m.nrm { *n = -*n; } } else { let mut b = m.clone(); for q in b.idx.chunks_mut(3) { q.swap(1, 2); } for n in &mut b.nrm { *n = -*n; } let pz = m.pz.clone(); m.append(&b, Mat4::IDENTITY); m.retro(&pz); } }
         "m.uv" => { let (s, o, r, sw) = (g.v2("scale", t), g.v2("offset", t), f("rotate").to_radians(), g.b("swap", t)); let pj = g.s("project").to_string(); let c = (lo + hi) * 0.5; for k in 0..m.uv.len() { let p = m.pos[k]; let mut u = match pj.as_str() { "planar_y" => vec2((p.x - lo.x) / ext.x, (p.z - lo.z) / ext.z), "planar_z" => vec2((p.x - lo.x) / ext.x, 1.0 - (p.y - lo.y) / ext.y), "cylinder" => vec2((p.x - c.x).atan2(-(p.z - c.z)) / TAU + 0.5, 1.0 - (p.y - lo.y) / ext.y), "sphere" => { let d = (p - c).normalize_or(Vec3::Y); vec2(d.x.atan2(-d.z) / TAU + 0.5, 0.5 - d.y.asin() / PI) } _ => m.uv[k] }; if sw { u = vec2(u.y, u.x); } let q = u - 0.5; let q = vec2(q.x * r.cos() - q.y * r.sin(), q.x * r.sin() + q.y * r.cos()); m.uv[k] = q * s + 0.5 + o; } }
         "m.color" => { let (a, b) = (g.v3("bottom", t), g.v3("top", t)); let x = g.s("axis").to_string(); for k in 0..m.pos.len() { let u = match x.as_str() { "u" => m.uv[k].x, "v" => 1.0 - m.uv[k].y, "x" => (m.pos[k].x - lo.x) / ext.x, "z" => (m.pos[k].z - lo.z) / ext.z, _ => (m.pos[k].y - lo.y) / ext.y }.clamp(0.0, 1.0); let c = a.lerp(b, u); m.col[k] = [c.x, c.y, c.z, 1.0]; } }
         "m.shade" => if g.s("mode") == "flat" { m.flat() } else { m.recalc() },
-        "m.subdivide" => for _ in 0..g.i("times", t).clamp(1, 4) { if m.tris() > 40000 { break; } let o = m.clone(); m.idx.clear(); let mut c = std::collections::HashMap::new(); for q in o.idx.chunks(3) { let mut mid = |a: u32, b: u32| *c.entry((a.min(b), a.max(b))).or_insert_with(|| { let (a, b) = (a as usize, b as usize); let v = m.v((o.pos[a] + o.pos[b]) * 0.5, (o.nrm[a] + o.nrm[b]).normalize_or(Vec3::Y), (o.uv[a] + o.uv[b]) * 0.5); m.col[v as usize] = std::array::from_fn(|i| (o.col[a][i] + o.col[b][i]) * 0.5); v }); let (a, b, d) = (mid(q[0], q[1]), mid(q[1], q[2]), mid(q[2], q[0])); m.idx.extend([q[0], a, d, a, q[1], b, d, b, q[2], a, b, d]); } },
+        "m.subdivide" => for _ in 0..g.i("times", t).clamp(1, 4) { if m.tris() > 40000 { break; } let o = m.clone(); m.idx.clear(); let mut c = std::collections::HashMap::new(); for q in o.idx.chunks(3) { let mut mid = |a: u32, b: u32| *c.entry((a.min(b), a.max(b))).or_insert_with(|| { let (a, b) = (a as usize, b as usize); let v = m.v((o.pos[a] + o.pos[b]) * 0.5, (o.nrm[a] + o.nrm[b]).normalize_or(Vec3::Y), (o.uv[a] + o.uv[b]) * 0.5); m.col[v as usize] = std::array::from_fn(|i| (o.col[a][i] + o.col[b][i]) * 0.5); if o.pz.len() == o.pos.len() { m.pz.push(o.pz[a]); } v }); let (a, b, d) = (mid(q[0], q[1]), mid(q[1], q[2]), mid(q[2], q[0])); m.idx.extend([q[0], a, d, a, q[1], b, d, b, q[2], a, b, d]); } },
+        "m.pezzi" => {
+            let (id, n) = m.pezzi(); let e = f("esplode").clamp(0.0, 1.0); if e < 1e-5 || n == 0 { return; } let (sp, o, vs, ca, gi, ri, sv, cs, sd) = (f("spinta"), g.v3("centro", t), g.v3("verso", t), f("cade"), f("giro").to_radians(), f("ritardo"), f("svanisce"), f("caso"), g.i("seed", t) as u32);
+            let mut c = vec![(Vec3::MAX, Vec3::MIN); n]; for (i, k) in id.iter().enumerate() { let q = &mut c[*k as usize]; q.0 = q.0.min(m.pos[i]); q.1 = q.1.max(m.pos[i]); } let c: Vec<Vec3> = c.iter().map(|q| (q.0 + q.1) * 0.5).collect(); let lon = c.iter().map(|q| q.distance(o)).fold(1e-4f32, f32::max);
+            let x: Vec<(Vec3, Quat, f32)> = c.iter().enumerate().map(|(i, q)| { let mut r = Rng::new(i as u32, sd * 7 + 3); let d = *q - o; let da = ri * d.length() / lon * (1.0 - cs * 0.3 * r.f()); let u = ((e - da) / (1.0 - da)).clamp(0.0, 1.0); let caso = r.dir(); let dir = (d.normalize_or(caso) + caso * cs * 0.55).normalize_or(caso); let k = 1.0 - (1.0 - u).powf(2.4); let forza = 1.0 - cs * 0.65 * r.f(); let s = 1.0 - sv * { let w = ((u - 0.35) / 0.65).clamp(0.0, 1.0); w * w * (3.0 - 2.0 * w) }; (dir * sp * forza * k + vs * k * (1.0 - cs * 0.4 * r.f()) - Vec3::Y * ca * u * u, Quat::from_axis_angle(r.dir(), gi * (0.45 + r.f() * 0.75) * k), s) }).collect();
+            for (i, k) in id.iter().enumerate() { let (mv, q, s) = x[*k as usize]; let ce = c[*k as usize]; m.pos[i] = ce + q * (m.pos[i] - ce) * s + mv; m.nrm[i] = q * m.nrm[i]; }
+        }
         "m.pivot" => { let c = (lo + hi) * 0.5; let o = match g.s("to") { "bottom" => vec3(c.x, lo.y, c.z), "top" => vec3(c.x, hi.y, c.z), _ => c }; for p in &mut m.pos { *p -= o; } }
         _ => {}
     }

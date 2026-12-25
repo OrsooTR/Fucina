@@ -3,6 +3,7 @@ pub mod value;
 pub mod schema;
 pub mod texnodes;
 pub mod mesh;
+pub mod poli;
 pub mod forme3d;
 pub mod fx3d;
 pub mod rig;

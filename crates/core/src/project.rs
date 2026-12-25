@@ -1,5 +1,6 @@
 //! Il documento: texture, mesh, fluidi, clip ed effetti. E' tutto JSON leggibile.
 use crate::mesh::{self, MeshData};
+use crate::poli::Poli;
 use crate::rig::Clip;
 use crate::schema::Props;
 use crate::value::*;
@@ -48,10 +49,23 @@ impl Graph {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Modif { #[serde(flatten)] pub props: Props, #[serde(default = "yes")] pub on: bool }
 fn yes() -> bool { true }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MeshAsset { pub id: String, pub name: String, pub gen: Props, #[serde(default)] pub mods: Vec<Modif> }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MeshAsset { pub id: String, pub name: String, pub gen: Props, #[serde(default)] pub mods: Vec<Modif>,
+    /// Il modello a poligoni, quando il generatore è g.edit
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub poly: Option<Arc<Poli>> }
+impl PartialEq for MeshAsset { fn eq(&self, o: &Self) -> bool { self.id == o.id && self.name == o.name && self.gen == o.gen && self.mods == o.mods && match (&self.poly, &o.poly) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b, _ => false } } }
 impl MeshAsset {
-    pub fn new(id: &str, name: &str, gen: Props) -> Self { MeshAsset { id: id.into(), name: name.into(), gen, mods: vec![] } }
+    /// Mesh da modellare a mano.
+    pub fn modello(id: &str, name: &str, p: Poli) -> Self { MeshAsset { poly: Some(Arc::new(p)), ..MeshAsset::new(id, name, Props::new("g.edit")) } }
+    pub fn editabile(&self) -> bool { self.gen.kind == "g.edit" && self.poly.is_some() }
+    /// Trasforma questa mesh in un modello a mano. I modificatori accesi fino a `mods` compreso vengono cotti dentro; gli altri restano dal vivo.
+    pub fn converti(&mut self, t: f32, proj: &Project, cuoci: bool) { let mut m = self.base(t, proj); if cuoci { for q in std::mem::take(&mut self.mods) { if q.on { mesh::modify(&mut m, &q.props, t); } } } m.sanitize(); let p = Poli::da_mesh(&m); self.gen = Props::new("g.edit"); self.poly = Some(Arc::new(p)); }
+    /// La forma prima dei modificatori.
+    pub fn base(&self, t: f32, proj: &Project) -> MeshData {
+        if self.gen.kind != "g.edit" { return mesh::generate(&self.gen, t, &|b| proj.blobs.iter().find(|x| x.id == b).map(|x| (*x.mesh).clone())); } let Some(p) = &self.poly else { return Poli::cubo(glam::Vec3::splat(2.0)).mesh(30.0) }; let (sp, liv) = (self.gen.s("specchio"), self.gen.i("suddividi", t).clamp(0, 3) as usize); let a = self.gen.f("angolo", t); if sp == "no" && liv == 0 { return p.mesh(a); }
+        let mut q = (**p).clone(); if sp != "no" { let k = match sp { "y" => 1, "z" => 2, _ => 0 }; q.specchia(k, 0.0, Some(true), 1e-3); } let mut liv = liv; while liv > 0 && q.tris() << (2 * liv) > 60000 { liv -= 1; } if liv > 0 { q = q.catmull(liv); } q.mesh(if liv > 0 { a.max(60.0) } else { a })
+    }
+    pub fn new(id: &str, name: &str, gen: Props) -> Self { MeshAsset { id: id.into(), name: name.into(), gen, mods: vec![], poly: None } }
     pub fn with(mut self, m: Props) -> Self { self.mods.push(Modif { props: m, on: true }); self }
     pub fn animated(&self) -> bool { self.gen.p.values().any(|p| p.animated()) || self.mods.iter().any(|m| m.on && m.props.p.values().any(|p| p.animated())) }
     /// Istanti (0..1) in cui fotografare una mesh che si trasforma: fitti dove cambia in fretta, radi dove è ferma. Con pochi fotogrammi il movimento resta leggibile.
@@ -60,7 +74,7 @@ impl MeshAsset {
         for (k, p) in self.gen.p.iter().chain(self.mods.iter().filter(|m| m.on).flat_map(|m| &m.props.p)) { if !p.animated() { continue; } let v: Vec<[f32; 3]> = (0..=N).map(|i| num(p.at(i as f32 / N as f32))).collect(); let d: Vec<f32> = v.windows(2).map(|w| (0..3).map(|j| (w[1][j] - w[0][j]).abs()).sum()).collect(); let tot: f32 = d.iter().sum(); if tot < 1e-5 { continue; } let peso = if matches!(k.as_str(), "rompe" | "esplode" | "crolla") { 2.2 } else { 1.0 }; for i in 0..N { c[i + 1] += d[i] / tot * peso; } }
         for i in 1..=N { c[i] += c[i - 1]; } let tot = c[N]; let mut o: Vec<f32> = vec![0.0]; let mut i = 0; for k in 1..n - 1 { let z = tot * k as f32 / (n - 1) as f32; while i < N && c[i] < z { i += 1; } let ultimo = (o[k - 1] * N as f32).round() as usize; o.push((i.max(ultimo + 1).min(N - (n - 1 - k))) as f32 / N as f32); } o.push(1.0); o
     }
-    pub fn build(&self, t: f32, proj: &Project) -> MeshData { let mut m = mesh::generate(&self.gen, t, &|b| proj.blobs.iter().find(|x| x.id == b).map(|x| (*x.mesh).clone())); for q in &self.mods { if q.on { mesh::modify(&mut m, &q.props, t); } } m.sanitize(); m }
+    pub fn build(&self, t: f32, proj: &Project) -> MeshData { let mut m = self.base(t, proj); for q in &self.mods { if q.on { mesh::modify(&mut m, &q.props, t); } } m.sanitize(); m }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SimAsset { pub id: String, pub name: String, pub props: Props, pub sources: Vec<Props> }
@@ -86,6 +100,13 @@ impl Effect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project { pub fucina: u32, pub name: String, pub env: Props, #[serde(default)] pub effects: Vec<Effect>, #[serde(default)] pub graphs: Vec<Graph>, #[serde(default)] pub meshes: Vec<MeshAsset>, #[serde(default)] pub sims: Vec<SimAsset>, #[serde(default)] pub clips: Vec<Clip>, #[serde(default)] pub images: Vec<ImageAsset>, #[serde(default)] pub blobs: Vec<BlobAsset>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub rigs: Vec<crate::rig::Rig> }
 impl Default for Project { fn default() -> Self { Project { fucina: 1, name: "Senza titolo".into(), env: Props::new("env"), effects: vec![], graphs: vec![], meshes: vec![], sims: vec![], clips: vec![], images: vec![], blobs: vec![], rigs: vec![] } } }
+/// JSON a capo e rientrato, ma con gli elenchi di soli numeri (o testi brevi) su una riga: una mesh non diventa un file di centomila righe.
+fn scrivi(v: &serde_json::Value, k: usize, o: &mut String) {
+    use serde_json::Value as J; // i numeri a 32 bit tornano alla loro forma più corta
+    let num = |x: &J| match x.as_f64().filter(|_| x.is_f64()) { Some(f) if (f as f32) as f64 == f => serde_json::to_string(&(f as f32)).unwrap(), _ => x.to_string() }; let a_capo = |o: &mut String, k: usize| { o.push('\n'); for _ in 0..k { o.push_str("  "); } };
+    match v { J::Array(a) if a.is_empty() => o.push_str("[]"), J::Array(a) if a.iter().all(|x| !x.is_array() && !x.is_object()) || a.len() < 5 && a.iter().all(|x| x.as_array().is_some_and(|y| y.len() < 5 && y.iter().all(|z| z.is_number()))) => { o.push('['); for (i, x) in a.iter().enumerate() { if i > 0 { o.push(','); } if x.is_array() { scrivi(x, 0, o); } else { o.push_str(&num(x)); } } o.push(']'); } J::Array(a) => { o.push('['); for (i, x) in a.iter().enumerate() { if i > 0 { o.push(','); } a_capo(o, k + 1); scrivi(x, k + 1, o); } a_capo(o, k); o.push(']'); }
+        J::Object(m) if m.is_empty() => o.push_str("{}"), J::Object(m) => { o.push('{'); for (i, (n, x)) in m.iter().enumerate() { if i > 0 { o.push(','); } a_capo(o, k + 1); o.push_str(&J::String(n.clone()).to_string()); o.push_str(": "); scrivi(x, k + 1, o); } a_capo(o, k); o.push('}'); } x => o.push_str(&num(x)) }
+}
 pub fn slug(s: &str) -> String { let mut o: String = s.to_lowercase().chars().map(|c| match c { 'a'..='z' | '0'..='9' => c, 'à' | 'á' => 'a', 'è' | 'é' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u', _ => '_' }).collect(); while o.contains("__") { o = o.replace("__", "_"); } let o = o.trim_matches('_').to_string(); if o.is_empty() { "x".into() } else { o } }
 macro_rules! find { ($n:ident, $m:ident, $f:ident, $t:ty) => { pub fn $n(&self, id: &str) -> Option<&$t> { self.$f.iter().find(|x| x.id == id) } pub fn $m(&mut self, id: &str) -> Option<&mut $t> { self.$f.iter_mut().find(|x| x.id == id) } }; }
 impl Project {
@@ -94,7 +115,7 @@ impl Project {
     pub fn free_id(&self, kind: &str, name: &str) -> String { let b = slug(name); let ids = self.ids(kind); if !ids.iter().any(|i| i.0 == b) { return b; } (2..).map(|k| format!("{b}_{k}")).find(|c| !ids.iter().any(|i| i.0 == *c)).unwrap() }
     pub fn load(s: &str) -> Result<Project, String> { let p: Project = serde_json::from_str(s).map_err(|e| format!("progetto non leggibile: {e}"))?; p.register_rigs(); Ok(p) }
     pub fn register_rigs(&self) { for r in &self.rigs { crate::rig::Rig::register(r.clone()); } }
-    pub fn save(&self) -> String { serde_json::to_string_pretty(self).unwrap() }
+    pub fn save(&self) -> String { let mut o = String::new(); scrivi(&serde_json::to_value(self).unwrap(), 0, &mut o); o }
     /// Unisce un altro progetto (preset, libreria): rinomina gli id in conflitto e aggiorna i riferimenti. Restituisce l'id del primo effetto importato.
     pub fn merge(&mut self, o: Project) -> Option<String> { self.merge_mappa(o).0 }
     /// Come merge, ma dice anche quali risorse hanno cambiato nome: (tipo, prima, dopo).
