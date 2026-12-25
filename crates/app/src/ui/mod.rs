@@ -124,7 +124,7 @@ impl App {
         let drop: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect()); if !drop.is_empty() { let (pr, altri): (Vec<PathBuf>, Vec<PathBuf>) = drop.into_iter().partition(|p| p.extension().is_some_and(|e| e == "fucina")); if let Some(p) = pr.into_iter().next() { self.ask(c, Todo::Load(p)); } else { self.todo = Some(Todo::Ponte(ponte::Ponte::Importa(altri, App::destinazione(c)))); } }
         self.nodes.hover = false; self.mo.sopra_vista = false; self.keys(ctx, c); self.tick(ctx, c); self.refresh(ctx, c); self.top(ctx, c); self.status(ctx, c); match c.view.space { Space::Effect => self.p_effect(ctx, c), Space::Texture => self.p_texture(ctx, c), Space::Mesh => self.p_mesh(ctx, c), Space::Fluid => self.p_fluid(ctx, c), Space::Anim => self.p_anim(ctx, c), Space::Export => self.p_export(ctx, c), Space::Library => self.p_libreria(ctx, c) } self.windows(ctx, c); self.toast(ctx);
         // un'azione dell'utente = un passo di Annulla
-        if c.rev != self.committed && !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() && !c.ble.lavora() { c.commit(); self.committed = c.rev; } if c.studio.pending.is_some() || c.eng.busy.is_some() { ctx.request_repaint(); } else { ctx.request_repaint_after(Duration::from_millis(400)); } drop_guard(g); self.act(ctx);
+        if c.rev != self.committed && !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() && !c.ble.lavora() && !self.mo.a_meta() { c.commit(); self.committed = c.rev; } if c.studio.pending.is_some() || c.eng.busy.is_some() { ctx.request_repaint(); } else { ctx.request_repaint_after(Duration::from_millis(400)); } drop_guard(g); self.act(ctx);
     }
 }
 fn drop_guard<T>(_: T) {}

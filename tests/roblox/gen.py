@@ -58,6 +58,7 @@ def everything():
     e = call("edit", ops=[{"op": "new", "type": "effect", "name": "Tutto", "dur": 1.5}] + L); print("  tutto:", len(L), "livelli", e.get("problems", "")); return e["done"][0]["id"]
 for pre in sys.argv[2:] or [p["id"] for p in call("schema")["presets"]] + ["tutto"]:
     if pre == "tutto": eff = everything()
+    elif pre == "aperto": eff = call("project")["viewing"]["effect"] # quello che c'è già nell'app
     elif pre.startswith("lib:"): call("file", action="new"); i = pre[4:]; pre = "lib_" + re.sub("[^a-z0-9]+", "_", i.split("/")[-1]); eff = call("library", action="add", id=i)["effect"]
     else: call("file", action="new"); eff = call("edit", ops=[{"op": "preset", "id": pre}])["done"][0]["effect"]
     if pre == "explosion": call("edit", ops=[{"op": "sim_set", "sim": s["id"], "params": {"res": "48"}} for s in call("project")["sims"]])
