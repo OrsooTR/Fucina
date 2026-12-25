@@ -2,6 +2,16 @@
 
 Il launcher mostra queste note. La sezione più in alto è la versione che verrà pubblicata.
 
+## 0.3.0 - 2026-12-25
+
+- **Modellazione 3D** dentro Fucina: vertici, spigoli e facce con estrusione, rientro, smusso, tagli, scultura, pittura, operazioni tra solidi e texture stesa sul modello. Si lavora anche nella scena, con l'effetto attorno.
+- **Rompi in pezzi** e falli volare: ogni frammento è chiuso, con le facce interne da colorare.
+- **Blender collegato dal vivo**: una mesh aperta nei due programmi si aggiorna da sola da entrambe le parti. Oggetti animati, tessuti, fluidi e shape key di Blender diventano livelli dell'effetto.
+- **Animazioni con Blender**: il rig di Roblox con ossa e chiavi, andata e ritorno. Le animazioni di Mixamo e Rigify si adattano a R15.
+- **Importa** GLB, GLTF, OBJ, FBX, BLEND, STL, PLY, USD, ABC, DAE, BVH e JPG, anche trascinando il file. **Esporta** effetti e mesh in GLB.
+- Un'operazione regolata col mouse è un solo passo di Annulla, e i pannelli laterali tengono la larghezza scelta.
+- Se qualcosa va storto l'app si riprende e il lavoro resta al sicuro.
+
 ## 0.2.0 - 2026-12-25
 
 - **Libreria** con circa 4.900 elementi in stile anime, tutti regolabili: effetti completi, forme 3D, particelle, texture e colori. Lame, vetri che si spaccano, mezzelune, eruzioni, raggi, aure, ali, scudi, spine, fulmini, fumo.

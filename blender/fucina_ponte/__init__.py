@@ -4,7 +4,7 @@
 bl_info = {"name": "Fucina", "author": "Fucina", "version": (1, 0, 0), "blender": (4, 2, 0), "location": "Vista 3D > barra laterale (N) > Fucina", "description": "Collegamento dal vivo con Fucina, l'app per VFX e animazioni Roblox", "category": "Import-Export"}
 VERSIONE = "1.0.0"
 
-import base64, hashlib, http.client, json, math, os, queue, struct, sys, tempfile, threading, time, traceback, uuid, zlib
+import base64, contextlib, hashlib, http.client, json, math, os, queue, struct, sys, tempfile, threading, time, traceback, uuid, zlib
 from urllib.parse import quote
 import bpy
 import numpy as np
@@ -404,6 +404,27 @@ def vista():
     """Scena e livello di vista, anche quando si è fuori da una finestra."""
     w = getattr(bpy.context, "window", None) or next(iter(bpy.context.window_manager.windows), None)
     return (w.scene, w.view_layer) if w else (bpy.context.scene, bpy.context.view_layer)
+
+
+def contesto():
+    """Dai timer Blender non dice in quale finestra siamo, e molti comandi ne hanno bisogno: qui la si indica."""
+    v = None
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == "VIEW_3D":
+                g = next((g for g in a.regions if g.type == "WINDOW"), None)
+                if g:
+                    return bpy.context.temp_override(window=w, screen=w.screen, area=a, region=g)
+        v = v or w
+    return bpy.context.temp_override(window=v, screen=v.screen) if v else contextlib.nullcontext()
+
+
+def ricorda(testo):
+    """Un punto a cui Ctrl+Z può tornare: ciò che arriva da Fucina non passa dai comandi di Blender."""
+    try:
+        bpy.ops.ed.undo_push(message=testo)
+    except RuntimeError:
+        pass
 
 
 def scelti():
@@ -1213,12 +1234,7 @@ def prendi_effetto(ident, nome):
     prima = set(bpy.data.objects)
     era = (sc.frame_start, sc.frame_end, sc.frame_current)
     try:
-        w = next(iter(bpy.context.window_manager.windows), None)
-        if w and not bpy.context.window:
-            with bpy.context.temp_override(window=w):
-                bpy.ops.import_scene.gltf(filepath=f)
-        else:
-            bpy.ops.import_scene.gltf(filepath=f)
+        bpy.ops.import_scene.gltf(filepath=f)
     finally:
         try:
             os.remove(f)
@@ -1257,27 +1273,35 @@ class Stato:
         s.leg = {}
         s.sporchi, s.volo, s.rinvio = {}, set(), {}
         s.muto = 0
-        s.primo = True
+        s.nomi, s.visti, s.pesanti = {}, 0.0, set()
 
     # i legami stanno negli oggetti (restano nel file .blend) e, durante il lavoro, qui: così Ctrl+Z non li confonde
-    def collegati(s):
-        v, doppi = {}, {}
+    def scansiona(s):
+        """Quali oggetti sono collegati. Una copia fatta con Maiusc+D porta con sé il legame dell'originale: glielo si toglie."""
+        doppi = {}
         for o in bpy.data.objects:
             u = o.get("fucina_uid")
             if not u or o.library:
                 continue
-            if u in doppi:
-                a = doppi[u]
+            a = doppi.get(u)
+            if a:
                 via = o if o.get("fucina_nome") != o.name else a
                 s.sciogli(via)
-                v.pop(via, None)
                 if via is o:
                     continue
             doppi[u] = o
-            l = s.leg.get(u)
-            if l is None:
-                l = s.leg[u] = {"id": o.get("fucina_id", ""), "pr": o.get("fucina_pr", ""), "rev": o.get("fucina_rev", ""), "h": o.get("fucina_h", ""), "ht": "", "layer": json.loads(o["fucina_liv"]) if o.get("fucina_liv") else None, "verifica": True}
-            v[o] = l
+            if u not in s.leg:
+                s.leg[u] = {"id": o.get("fucina_id", ""), "pr": o.get("fucina_pr", ""), "rev": o.get("fucina_rev", ""), "h": o.get("fucina_h", ""), "ht": "", "layer": json.loads(o["fucina_liv"]) if o.get("fucina_liv") else None, "verifica": True}
+        s.nomi, s.visti = {o.name: u for u, o in doppi.items()}, time.monotonic()
+
+    def collegati(s):
+        if time.monotonic() - s.visti > 1.0:
+            s.scansiona()
+        v = {}
+        for n, u in s.nomi.items():
+            o = bpy.data.objects.get(n)
+            if o and o.get("fucina_uid") == u and u in s.leg:
+                v[o] = s.leg[u]
         return v
 
     def legame(s, o):
@@ -1292,6 +1316,7 @@ class Stato:
         l["h"], l["ht"] = s.conto(o, l)
         s.segna(o, l)
         s.sporchi.pop(o.name, None)
+        s.nomi[o.name] = u
 
     def segna(s, o, l):
         for k, v in (("fucina_id", l["id"]), ("fucina_pr", l["pr"]), ("fucina_rev", l["rev"]), ("fucina_h", l["h"]), ("fucina_liv", json.dumps(l["layer"]) if l["layer"] else "")):
@@ -1299,7 +1324,9 @@ class Stato:
                 o[k] = v
 
     def sciogli(s, o):
-        s.leg.pop(o.get("fucina_uid"), None) if o.get("fucina_nome") == o.name else None
+        if o.get("fucina_nome") == o.name:
+            s.leg.pop(o.get("fucina_uid"), None)
+        s.nomi.pop(o.name, None)
         for k in [k for k in o.keys() if k.startswith("fucina_")]:
             del o[k]
 
@@ -1322,6 +1349,11 @@ class Stato:
             w = Matrix.Translation(w.translation)
         with Forma(o, dg) as me:
             if me is None or not len(me.polygons):
+                return None
+            if len(me.polygons) > 120000:
+                if o.name not in s.pesanti:
+                    s.pesanti.add(o.name)
+                    dillo(f"{o.name} ha {len(me.polygons)} facce: troppe per il collegamento dal vivo", True)
                 return None
             _, tinte, attr, _ = aspetto(o, me)
             r = rete(me, c, tinte, attr)
@@ -1482,6 +1514,8 @@ def _polso(r):
     for j in r.get("jobs", []):
         try:
             t, ok = _lavoro(j), True
+            if j["kind"] != "take":
+                ricorda("Da Fucina")
         except Exception as e:
             t, ok = str(e) or type(e).__name__, False
             if not isinstance(e, Errore):
@@ -1496,6 +1530,7 @@ def _polso(r):
 
 def _rinviati():
     """Modelli cambiati in Fucina: si applicano quando qui nessuno ci sta lavorando sopra."""
+    fatti = False
     for nome, d in list(st.rinvio.items()):
         o = bpy.data.objects.get(nome)
         l = st.legame(o) if o else None
@@ -1522,6 +1557,9 @@ def _rinviati():
         l["h"], l["ht"] = st.conto(o, l)
         st.segna(o, l)
         st.sporchi.pop(nome, None)
+        fatti = True
+    if fatti:
+        ricorda("Aggiornato da Fucina")
 
 
 def _verifica():
@@ -1578,6 +1616,15 @@ def _vivi():
 
 def batti():
     """Il battito del collegamento, nel filo principale di Blender."""
+    if bpy.app.is_job_running("RENDER"):
+        return 0.5
+    # il contesto serve solo quando c'è qualcosa da fare
+    fermo = st.arrivi.empty() and not st.sporchi and not st.rinvio
+    with contextlib.nullcontext() if fermo else contesto():
+        return _batti()
+
+
+def _batti():
     try:
         while True:
             try:
@@ -1624,18 +1671,16 @@ def _cambio(scena, dg):
         if isinstance(i, bpy.types.Object):
             if i.get("fucina_uid") and (u.is_updated_geometry or u.is_updated_transform):
                 st.sporchi[i.name] = t
-        elif isinstance(i, bpy.types.Mesh) and i.users:
-            for o in bpy.data.objects:
-                if o.data == i and o.get("fucina_uid"):
-                    st.sporchi[o.name] = t
-        elif isinstance(i, bpy.types.Material) and u.is_updated_shading:
-            for o in bpy.data.objects:
-                if o.get("fucina_uid") and any(s.material == i for s in o.material_slots):
-                    st.sporchi[o.name] = t
+        elif isinstance(i, (bpy.types.Mesh, bpy.types.Material)):
+            for n in list(st.nomi):
+                o = bpy.data.objects.get(n)
+                if o and (o.data == i or any(s.material == i for s in o.material_slots)):
+                    st.sporchi[n] = t
 
 
 @persistent
 def _annullato(*_):
+    st.visti = 0.0
     for o in bpy.data.objects:
         if o.get("fucina_uid"):
             st.sporchi[o.name] = time.monotonic()
@@ -1643,6 +1688,8 @@ def _annullato(*_):
 
 @persistent
 def _aperto(*_):
+    st.visti = 0.0
+    st.nomi.clear()
     st.leg.clear()
     st.sporchi.clear()
     st.volo.clear()

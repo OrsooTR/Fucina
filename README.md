@@ -1,6 +1,6 @@
 # Fucina
 
-Editor 3D di VFX e animazioni per Roblox, per Windows 10 e 11: particelle, mesh, fulmini, fluidi, texture a nodi, animazioni R15, R6 e creature tue. Quello che crei passa in Roblox Studio con un clic.
+Editor 3D di VFX e animazioni per Roblox, per Windows 10 e 11: una libreria di migliaia di effetti anime, modellazione, particelle, fulmini, fluidi, texture a nodi, animazioni R15, R6 e creature tue, collegamento dal vivo con Blender. Quello che crei passa in Roblox Studio con un clic.
 
 ![Fucina: un effetto con mesh, particelle e luci nella finestra principale](docs/schermata.jpg)
 
@@ -29,6 +29,7 @@ GitHub Actions esegue le prove, compila gli eseguibili Windows e crea la release
 | `crates/cli` | Riga di comando e server MCP |
 | `crates/launcher` | Installazione, aggiornamenti, avvio |
 | `studio` | Plugin di Roblox Studio e runtime che riproduce gli effetti in gioco |
+| `blender` | Add-on che collega Blender a Fucina |
 | `tests` | Prove del plugin in un Roblox simulato e del launcher contro un GitHub finto |
 
 ```

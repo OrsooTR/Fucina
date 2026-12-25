@@ -23,10 +23,10 @@ Poi usa sempre il collegamento **Fucina**: a ogni apertura il launcher controlla
 | Libreria | Circa 4.900 elementi in stile anime da regolare e aggiungere: effetti completi, forme 3D, particelle, texture, colori |
 | Effetto | Livelli, timeline, curve: particelle, mesh, beam, fulmini, scie, luci, detriti, crateri, camera, schermo |
 | Texture | Grafo di 95 nodi per texture, gradienti, materiali PBR e flipbook; nodo WGSL per scrivere shader tuoi |
-| Mesh | 46 generatori e 18 modificatori; importa OBJ |
+| Mesh | Modellazione a mano, 45 generatori e 19 modificatori |
 | Fluidi | Fuoco, fumo ed esplosioni simulati in 3D, poi trasformati in flipbook |
 | Animazione | R15, R6 o rig tuoi, con IK, molle, inerzia, equilibrio, marker e controllo qualità |
-| Export | Collegamento con Studio, pubblicazione degli asset, file PNG, OBJ e JSON |
+| Export | Collegamento con Studio e Blender, pubblicazione degli asset, file PNG, OBJ, GLB e JSON |
 
 ## Libreria
 - **24 elementi** (fuoco, ghiaccio, fulmine, ombra, manga…): cambiano forma delle lame, texture e colori. Le palline colorate a sinistra filtrano, quelle a destra vestono l'elemento scelto.
@@ -34,6 +34,33 @@ Poi usa sempre il collegamento **Fucina**: a ogni apertura il launcher controlla
 - **Stella** = preferito. **Segnalibro** = salva tra i tuoi, con le regolazioni. *Salva l'effetto aperto* mette lì un tuo effetto intero, da riusare in altri progetti.
 - Quello che aggiungi diventa livelli normali: puoi cambiare tutto. Il livello **Centro** sposta l'effetto intero.
 - Le texture si possono mettere nel livello scelto, i colori applicare all'effetto aperto.
+
+## Modellare
+In **Mesh** premi *Nuova* e scegli una forma, oppure apri una mesh qualunque e premi *Modella a mano* (`Tab`). Dalla scena di un effetto: scegli un livello mesh e premi *Modella nella scena*, così vedi il resto dell'effetto attorno.
+
+| Tasto | Cosa fa |
+|---|---|
+| `1` `2` `3` | Vertici, spigoli, facce |
+| `Q` `I` `B` | Estrudi, rientra, smussa: muovi il mouse o scrivi un numero, la rotella cambia i passi |
+| `L` `K` | Taglio ad anello, taglio con una linea |
+| `W` `E` `R` | Sposta, ruota, scala; con Maiusc trascinando una freccia estrudi |
+| `S` `P` `V` | Scolpisci, dipingi, torna a scegliere |
+| `A` `Ctrl+I` `+` `-` | Tutto, inverti, allarga, restringi la selezione |
+| `Z` `O` `.` | Raggi X, spostamento morbido, inquadra |
+| Tasto destro | Ruota la vista; un clic apre il menu delle operazioni |
+
+Ogni operazione resta regolabile nel riquadro in alto a destra finché non ne fai un'altra. **Rompi in pezzi** divide un solido chiuso; *Fai volare i pezzi* li lancia, già animati. Sotto trovi la texture stesa sul modello, lo specchio e la suddivisione dal vivo.
+
+## Blender
+1. Nel menu **Blender** in alto scegli cosa portare: l'effetto, la mesh o l'animazione. Blender si apre da solo; la prima volta Fucina ci aggiunge il suo collegamento, un add-on. Serve Blender 4.2 o più recente.
+2. In Blender il pannello **Fucina** è nella barra laterale della vista 3D (`N`).
+
+- **Mesh**: le due copie restano allineate. Modifichi da una parte e l'altra segue, anche a metà di un'estrusione in Blender. Un oggetto con modificatori arriva già calcolato, ma allora comanda Blender.
+- **Oggetti di Blender nell'effetto**: *Manda › Nell'effetto* li mette al loro posto con movimento, comparsa, colori e luce. Tessuti, fluidi, shape key e nodi diventano una sequenza di forme.
+- **Animazioni**: *Prendi personaggio e animazione* crea il rig di Roblox con ossa e chiavi. *Manda l'animazione* accetta anche armature tue, di Mixamo o di Rigify, e le adatta a R15.
+- **Effetti**: arrivano in Blender i pezzi 3D in movimento, con le texture. Particelle, nastri e luci restano in Fucina.
+
+Senza collegamento: *File › Importa* o trascina un file nella finestra. GLB, GLTF e OBJ li apre Fucina; FBX, BLEND, STL, PLY, USD, ABC, DAE e BVH li legge Blender, senza aprirsi. Nello spazio Effetto i modelli diventano livelli, negli altri finiscono tra le mesh. *Esporta in GLB* è nel menu di effetti e mesh (tasto destro) e nella pagina Export.
 
 ## Collegare Roblox Studio
 1. In Fucina apri **Export** e premi **Installa il plugin di Studio** (scrive `Fucina.lua` nella cartella dei plugin locali).
@@ -68,5 +95,5 @@ L'app ascolta solo su questo PC (`127.0.0.1`), con un codice segreto, e rifiuta 
 
 ## Sorgenti
 Rust, quattro moduli: `crates/core` (dati, animazione, mesh, export), `crates/app` (GPU, interfaccia, server), `crates/cli`, `crates/launcher`.
-`cargo run --release -p fucina` avvia l'app. `cargo test` prova il nucleo. `tests/roblox/run.sh` prova plugin e runtime in un Roblox simulato costruito dal dump ufficiale delle API.
+L'add-on di Blender è in `blender/fucina_ponte` (licenza GPL 3 o successiva, come chiede Blender). `cargo run --release -p fucina` avvia l'app. `cargo test` prova il nucleo. `tests/roblox/run.sh` prova plugin e runtime in un Roblox simulato costruito dal dump ufficiale delle API.
 Font Inter e JetBrains Mono (`crates/app/assets`), Bangers e Dela Gothic One (`crates/core/assets`), licenza OFL.
